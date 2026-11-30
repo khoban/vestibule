@@ -36,6 +36,7 @@
   <option value="blossom">Blossom</option>
   <option value="ocean">Ocean</option>
   <option value="fire">Fire</option>
+  <option value="grass">Grass</option>
 </select>
 <canvas id="c" role="img" aria-label="A circle filled with twinkling stars"></canvas>
 <script>
@@ -692,9 +693,8 @@ function drawBlossom(s, c0, R, e) {
   ctx.restore();
 }
 
-// Centre effect: night ocean. Horizon across the middle; above it a violet sky with twinkling
-// stars, a glowing moon and occasional shooting stars; below it perspective wave lines lit by a
-// moonlight path that glitters with sparkling glints.
+// Centre effect: night ocean. Night sky above the horizon; below it perspective wave lines lit
+// by a moonlight path that glitters with sparkling glints.
 let ocean = null;
 const OCEAN_ROWS = 28;
 
@@ -717,50 +717,36 @@ function makeMoon() {
   return cv;
 }
 
-function makeOcean(c0, R) {
+// Night sky for the horizon scenes (ocean, grass): violet gradient over the top half,
+// twinkling stars, a glowing moon at MOON (in units of R from the centre) and
+// occasional shooting stars that stop at the horizon.
+const MOON = { x: 0.3, y: -0.42, r: 0.1 };
+
+function makeNightSky() {
   const stars = [];
   while (stars.length < 90) { // random points in the circle's upper half
     const x = (Math.random() * 2 - 1), y = -Math.random();
     if (Math.hypot(x, y) < 0.97 && y < -0.04) stars.push({ x, y, r: 0.4 + Math.random() ** 3 * 1.4, ph: Math.random() * 6.3, f: 0.5 + Math.random() * 1.5 });
   }
-  const glints = Array.from({ length: 260 }, () => {
-    const wide = Math.random() < 0.15;                   // a few stray sparkles away from the moon path
-    return {
-      t: Math.random() ** 0.8,                            // depth: 0 at horizon, 1 at the bottom
-      off: (Math.random() + Math.random() + Math.random() - 1.5) / 1.5 * (wide ? 3 : 1),
-      ph: Math.random() * 6.3, f: 1.5 + Math.random() * 3, dim: wide ? 0.4 : 1,
-    };
-  });
-  // fish: first 5-10s in, then 8-18s after each; each swim lasts 4-6s (gustTick gives timing + fade)
-  const fishG = { first: [5, 10], gap: [8, 18], dur: [4, 6], amp: [1, 1], at: null, cur: null };
-  return { stars, glints, moon: makeMoon(), met: null, metAt: null, fishG };
+  return { stars, moon: makeMoon(), met: null, metAt: null };
 }
 
-function drawOcean(s, c0, R, e) {
-  const dpr = devicePixelRatio;
-  if (!ocean) ocean = makeOcean(c0, R);
-  const O = ocean, glowK = 0.8 + 0.3 * e; // everything moonlit brightens with the breath
-  const mx = c0 + R * 0.3, my = c0 - R * 0.42, mr = R * 0.1;
-
-  // Sky and sea
+function drawNightSky(S, s, c0, R, e) {
+  const dpr = devicePixelRatio, glowK = 0.8 + 0.3 * e;
+  const mx = c0 + R * MOON.x, my = c0 + R * MOON.y, mr = R * MOON.r;
   const sky = ctx.createLinearGradient(0, c0 - R, 0, c0);
   sky.addColorStop(0, '#05030c');
   sky.addColorStop(0.7, '#1c1240');
   sky.addColorStop(1, '#2a2f6e');
   ctx.fillStyle = sky;
   ctx.fillRect(0, 0, size, c0);
-  const sea = ctx.createLinearGradient(0, c0, 0, c0 + R);
-  sea.addColorStop(0, '#161c44');
-  sea.addColorStop(1, '#03040c');
-  ctx.fillStyle = sea;
-  ctx.fillRect(0, c0, size, size - c0);
 
   ctx.save();
   ctx.globalCompositeOperation = 'lighter';
 
   // Sky stars
   ctx.fillStyle = '#fff';
-  for (const st of O.stars) {
+  for (const st of S.stars) {
     ctx.globalAlpha = 0.3 + 0.6 * (0.5 + 0.5 * Math.sin(s * st.f + st.ph));
     ctx.beginPath(); ctx.arc(c0 + st.x * R, c0 + st.y * R, st.r * dpr, 0, Math.PI * 2); ctx.fill();
   }
@@ -773,20 +759,20 @@ function drawOcean(s, c0, R, e) {
   ctx.fillStyle = halo;
   ctx.fillRect(0, 0, size, c0);
   ctx.globalCompositeOperation = 'source-over';
-  ctx.drawImage(O.moon, mx - mr, my - mr, mr * 2, mr * 2);
+  ctx.drawImage(S.moon, mx - mr, my - mr, mr * 2, mr * 2);
   ctx.globalCompositeOperation = 'lighter';
 
   // Shooting stars across the sky every 4-10s (first ~3s in); reschedule if we were away
-  if (O.metAt === null || (!O.met && s - O.metAt > 1)) O.metAt = s + 2 + Math.random() * 2;
-  if (!O.met && s >= O.metAt) {
+  if (S.metAt === null || (!S.met && s - S.metAt > 1)) S.metAt = s + 2 + Math.random() * 2;
+  if (!S.met && s >= S.metAt) {
     const dir = Math.random() < 0.5 ? 1 : -1, a = 0.35 + Math.random() * 0.4; // slanting down
-    O.met = { x: c0 + (Math.random() - 0.5 - dir * 0.2) * R * 1.2, y: c0 - R * (0.45 + Math.random() * 0.4),
+    S.met = { x: c0 + (Math.random() - 0.5 - dir * 0.2) * R * 1.2, y: c0 - R * (0.45 + Math.random() * 0.4),
       dx: Math.cos(a) * dir, dy: Math.sin(a), t0: s, dur: 0.7 + Math.random() * 0.5 };
-    O.metAt = s + O.met.dur + 4 + Math.random() * 6;
+    S.metAt = s + S.met.dur + 4 + Math.random() * 6;
   }
-  if (O.met) {
-    const m = O.met, t = s - m.t0, p = t / m.dur;
-    if (p >= 1) O.met = null;
+  if (S.met) {
+    const m = S.met, t = s - m.t0, p = t / m.dur;
+    if (p >= 1) S.met = null;
     else {
       const sp = R * 0.9, len = R * 0.22 * Math.min(1, t / 0.2);
       const hx = m.x + m.dx * sp * t, hy = m.y + m.dy * sp * t;
@@ -802,6 +788,38 @@ function drawOcean(s, c0, R, e) {
       }
     }
   }
+  ctx.restore();
+}
+
+function makeOcean(c0, R) {
+  const glints = Array.from({ length: 260 }, () => {
+    const wide = Math.random() < 0.15;                   // a few stray sparkles away from the moon path
+    return {
+      t: Math.random() ** 0.8,                            // depth: 0 at horizon, 1 at the bottom
+      off: (Math.random() + Math.random() + Math.random() - 1.5) / 1.5 * (wide ? 3 : 1),
+      ph: Math.random() * 6.3, f: 1.5 + Math.random() * 3, dim: wide ? 0.4 : 1,
+    };
+  });
+  // fish: first 5-10s in, then 8-18s after each; each swim lasts 4-6s (gustTick gives timing + fade)
+  const fishG = { first: [5, 10], gap: [8, 18], dur: [4, 6], amp: [1, 1], at: null, cur: null };
+  return { sky: makeNightSky(), glints, fishG };
+}
+
+function drawOcean(s, c0, R, e) {
+  const dpr = devicePixelRatio;
+  if (!ocean) ocean = makeOcean(c0, R);
+  const O = ocean, glowK = 0.8 + 0.3 * e; // everything moonlit brightens with the breath
+  const mx = c0 + R * MOON.x;
+
+  drawNightSky(O.sky, s, c0, R, e);
+  const sea = ctx.createLinearGradient(0, c0, 0, c0 + R);
+  sea.addColorStop(0, '#161c44');
+  sea.addColorStop(1, '#03040c');
+  ctx.fillStyle = sea;
+  ctx.fillRect(0, c0, size, size - c0);
+
+  ctx.save();
+  ctx.globalCompositeOperation = 'lighter';
 
   // Moonlight path: a soft column of light on the water under the moon
   ctx.globalAlpha = 0.22 * glowK;
@@ -971,6 +989,89 @@ function drawFire(s, c0, R, e) {
   }
   ctx.restore();
   edgeVignette(c0, R, e, '3,2,10');
+}
+
+// Centre effect: moonlit grass field under the night sky. Rows of blades in perspective (tiny
+// and dense at the horizon, tall and sparse up close), hazy blue far away and dark violet
+// silhouettes near, lit most under the moon. Blades sway in a light breeze; occasional gusts
+// push them over in waves that roll across the field in the wind's direction.
+let grass = null;
+const GRASS_ROWS = 40, GRASS_BANDS = 8;
+const grassGusts = { first: [5, 10], gap: [8, 16], dur: [2.5, 4.5], amp: [0.45, 0.85], at: null, cur: null }; // amp = extra lean, radians
+
+function makeGrass() {
+  const blades = [];
+  for (let k = 0; k < GRASS_ROWS; k++) {
+    const t = ((k + 1) / GRASS_ROWS) ** 1.6;            // depth: 0 at the horizon, 1 at the bottom
+    const n = Math.floor(70 * (1 - 0.45 * t));
+    for (let i = 0; i < n; i++) blades.push({
+      band: Math.min(GRASS_BANDS - 1, k * GRASS_BANDS / GRASS_ROWS | 0), t,
+      x: (i + Math.random()) / n * 2.1 - 1.05,          // across the circle, in R
+      h: (0.015 + 0.26 * t ** 1.3) * (0.7 + 0.6 * Math.random()), // height, in R
+      w: 0.003 + 0.016 * t,                             // base width, in R
+      ph: Math.random() * 6.3,
+    });
+  }
+  return { sky: makeNightSky(), blades };
+}
+
+function drawGrass(s, c0, R, e) {
+  if (!grass) grass = makeGrass();
+  const G = grass, glowK = 0.8 + 0.3 * e, mx = c0 + R * MOON.x;
+  const { push, g } = gustTick(grassGusts, s);
+  const dir = grassGusts.cur ? grassGusts.cur.dir : 1;
+
+  drawNightSky(G.sky, s, c0, R, e);
+  const ground = ctx.createLinearGradient(0, c0, 0, c0 + R);
+  ground.addColorStop(0, '#0d0f2c');   // darker than the blades so they stand out
+  ground.addColorStop(1, '#020108');
+  ctx.fillStyle = ground;
+  ctx.fillRect(0, c0, size, size - c0);
+
+  // Build one path per depth band (far to near) so each band is a single fill
+  const paths = Array.from({ length: GRASS_BANDS }, () => new Path2D());
+  for (const b of G.blades) {
+    const bx = c0 + b.x * R, by = c0 + b.t * R, h = b.h * R, w = b.w * R;
+    // lean: breeze sway + gust, which rolls across the field as a travelling wave + flutter
+    const lean = 0.05 + 0.12 * Math.sin(s * 1.3 + b.x * 6 + b.ph)
+      + push * (0.65 + 0.35 * Math.sin(b.x * 9 - s * 5 * dir)) + g * 0.08 * Math.sin(s * 12 + b.ph);
+    const tx = bx + Math.sin(lean) * h, ty = by - Math.cos(lean) * h;
+    const cx = bx + Math.sin(lean) * h * 0.3, cy = by - h * 0.6; // bend: base stays upright
+    const p = paths[b.band];
+    p.moveTo(bx - w / 2, by);
+    p.quadraticCurveTo(cx, cy, tx, ty);
+    p.quadraticCurveTo(cx, cy, bx + w / 2, by);
+    p.closePath();
+  }
+  const at = x => Math.min(1, Math.max(0, (x - (c0 - R)) / (2 * R)));
+  for (let k = 0; k < GRASS_BANDS; k++) {
+    const t = (k + 0.5) / GRASS_BANDS;                  // far bands hazy blue, near bands dark violet
+    const mix = (a, b2) => Math.round(a + (b2 - a) * t);
+    const side = `rgb(${mix(70, 52)},${mix(78, 36)},${mix(160, 110)})`;
+    const lit = (1 - t) * 0.6 + 0.25;                   // moonlit sheen under the moon, stronger far off
+    const mid = `rgb(${mix(70, 52) + 80 * lit * glowK | 0},${mix(78, 36) + 80 * lit * glowK | 0},${mix(160, 110) + 90 * lit * glowK | 0})`;
+    const gr = ctx.createLinearGradient(c0 - R, 0, c0 + R, 0);
+    gr.addColorStop(0, side);
+    gr.addColorStop(at(mx - R * 0.35), side);
+    gr.addColorStop(at(mx), mid);
+    gr.addColorStop(at(mx + R * 0.35), side);
+    gr.addColorStop(1, side);
+    ctx.fillStyle = gr;
+    ctx.fill(paths[k]);
+    // thin moonlit edge so each blade reads against the ones behind it
+    ctx.strokeStyle = `rgba(185,190,255,${(0.12 + 0.18 * t) * glowK})`;
+    ctx.lineWidth = 0.6 * devicePixelRatio;
+    ctx.stroke(paths[k]);
+  }
+
+  // Haze along the horizon
+  const hz = ctx.createLinearGradient(0, c0 - R * 0.06, 0, c0 + R * 0.05);
+  hz.addColorStop(0, 'rgba(120,130,210,0)');
+  hz.addColorStop(0.55, `rgba(120,130,210,${0.16 * glowK})`);
+  hz.addColorStop(1, 'rgba(120,130,210,0)');
+  ctx.fillStyle = hz;
+  ctx.fillRect(0, c0 - R * 0.06, size, R * 0.11);
+  edgeVignette(c0, R, e, '5,3,12');
 }
 
 // Centre effect: ethereal sky plus drifting, linked, twinkling stars
@@ -1400,6 +1501,7 @@ const EFFECTS = {
   blossom: { draw: drawBlossom, flare: impactFlare, label: 'Glowing blossom petals drifting down through a violet sky' },
   ocean: { draw: drawOcean, flare: impactFlare, label: 'A moonlit night ocean with glittering waves and shooting stars' },
   fire: { draw: drawFire, flare: impactFlare, label: 'Violet and blue spirit flames with rising embers' },
+  grass: { draw: drawGrass, flare: impactFlare, label: 'A moonlit grass field swaying in gusts of wind under a starry sky' },
   aurora: { draw: (s, c0, R, e) => drawPlasma(s, c0, R, e, AURORA_LUT), flare: impactFlare, label: 'A circle filled with swirling green and blue aurora' },
 };
 
