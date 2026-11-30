@@ -7,9 +7,10 @@
 <link rel="icon" href="favicon.svg" type="image/svg+xml">
 <style>
   html, body { margin: 0; height: 100%; background: #05060a; overflow: hidden; }
-  body { display: grid; place-items: center; }
   canvas {
     /* circle + its glow are drawn in the canvas now, so leave room around it */
+    /* wider than a portrait phone, so centre it absolutely (grid would pin the overflow to the left) */
+    position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%);
     width: min(129vmin, 1036px);
     aspect-ratio: 1;
   }
