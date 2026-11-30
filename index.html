@@ -35,6 +35,7 @@
   <option value="water">Water</option>
   <option value="blossom">Blossom</option>
   <option value="ocean">Ocean</option>
+  <option value="fire">Fire</option>
 </select>
 <canvas id="c" role="img" aria-label="A circle filled with twinkling stars"></canvas>
 <script>
@@ -110,7 +111,8 @@ const plasmaBuf = document.createElement('canvas');
 plasmaBuf.width = plasmaBuf.height = PLASMA_N;
 const plasmaCtx = plasmaBuf.getContext('2d');
 const plasmaImg = plasmaCtx.createImageData(PLASMA_N, PLASMA_N);
-// 256-entry colour lookup built from looping palette stops (first stop = last stop)
+// 256-entry colour lookup interpolated through evenly spaced palette stops
+// (looping palettes repeat their first stop at the end)
 function makeLUT(stops) {
   const lut = new Uint8ClampedArray(256 * 3);
   for (let i = 0; i < 256; i++) {
@@ -884,6 +886,93 @@ function drawOcean(s, c0, R, e) {
   edgeVignette(c0, R, e, '5,3,12');
 }
 
+// Centre effect: spirit fire in the page's palette (violet -> blue -> ice-white rather than
+// orange). Flame field: fractal noise scrolling upwards, minus a height falloff, so the hot
+// base breaks into licking tongues towards the top. Computed on a small grid each frame and
+// scaled up so it stays soft. Embers drift up on top.
+const FIRE_N = 80;
+const FIRE_LUT = makeLUT([[0, 0, 0], [28, 18, 64], [70, 30, 140], [100, 45, 170], [60, 95, 230], [140, 190, 255], [235, 240, 255]]);
+let fire = null;
+// Fast value noise for the per-frame flame field: random lattice in a 256x256 table (wraps)
+// instead of the sin-hash noise, which is too slow to run ~40k times a frame.
+const FIRE_TBL = Float32Array.from({ length: 65536 }, Math.random);
+function fastNoise(x, y) {
+  const xi = Math.floor(x), yi = Math.floor(y), xf = x - xi, yf = y - yi;
+  const sx = xf * xf * (3 - 2 * xf), sy = yf * yf * (3 - 2 * yf);
+  const x0 = xi & 255, x1 = (xi + 1) & 255, y0 = (yi & 255) << 8, y1 = ((yi + 1) & 255) << 8;
+  const a = FIRE_TBL[y0 | x0], b = FIRE_TBL[y0 | x1], c = FIRE_TBL[y1 | x0], d = FIRE_TBL[y1 | x1];
+  return a + (b - a) * sx + (c - a) * sy + (a - b - c + d) * sx * sy;
+}
+
+function makeFire() {
+  const N = FIRE_N, cv = document.createElement('canvas');
+  cv.width = cv.height = N;
+  const cx = cv.getContext('2d');
+  return { cv, cx, img: cx.createImageData(N, N), heat: new Float32Array(N * N), embers: [] };
+}
+
+function fireField(F, s, e) {
+  const N = FIRE_N, hArr = F.heat;
+  const fall = 1.1 - 0.15 * e;                          // flames reach higher as the rim glow peaks
+  for (let gy = 0; gy < N; gy++) {
+    const h = (N - 1 - gy) / N;                         // 0 at the bottom .. 1 at the top
+    const sway = 0.35 * Math.sin(h * 4 + s * 0.9) * h;  // tops wave more than the base
+    for (let gx = 0; gx < N; gx++) {
+      let x = gx / N * 7 + sway, y = h * 4 - s * 1.6, n = 0, amp = 0.5;
+      for (let o = 0; o < 4; o++) { n += amp * fastNoise(x, y); x *= 2.03; y *= 2.03; amp *= 0.5; }
+      const heat = n * 1.55 - h * fall - 0.06;
+      hArr[gy * N + gx] = heat > 0 ? Math.min(1, heat ** 1.2 * 1.15) : 0;
+    }
+  }
+}
+
+function drawFire(s, c0, R, e) {
+  const dpr = devicePixelRatio, N = FIRE_N;
+  if (!fire) fire = makeFire();
+  const F = fire;
+  fireField(F, s, e);
+
+  // Dark violet night, warmer towards the flames
+  const bg = ctx.createLinearGradient(0, c0 - R, 0, c0 + R);
+  bg.addColorStop(0, '#03020a');
+  bg.addColorStop(0.6, '#0e0a26');
+  bg.addColorStop(1, '#1c1240');
+  ctx.fillStyle = bg;
+  ctx.fillRect(0, 0, size, size);
+
+  // Flames: heat -> palette, added on top so black cells leave the sky showing
+  const d = F.img.data, h = F.heat;
+  for (let i = 0; i < N * N; i++) {
+    const li = (h[i] * 255 | 0) * 3, o = i * 4;
+    d[o] = FIRE_LUT[li]; d[o + 1] = FIRE_LUT[li + 1]; d[o + 2] = FIRE_LUT[li + 2]; d[o + 3] = 255;
+  }
+  F.cx.putImageData(F.img, 0, 0);
+  ctx.save();
+  ctx.globalCompositeOperation = 'lighter';
+  ctx.imageSmoothingEnabled = true;
+  ctx.imageSmoothingQuality = 'high';
+  ctx.drawImage(F.cv, c0 - R * 1.05, c0 - R * 1.05, R * 2.1, R * 2.1); // oversized like the plasma
+
+  // Embers: rise from the flames, swaying, flickering and fading out
+  if (F.embers.length < 60 && Math.random() < 0.5) {
+    F.embers.push({ x: c0 + (Math.random() * 2 - 1) * R * 0.6, y: c0 + R * (0.55 + Math.random() * 0.3), t0: s,
+      life: 2 + Math.random() * 2, v: u * (0.08 + Math.random() * 0.12), ph: Math.random() * 6.3,
+      r: 0.6 + Math.random() * 1.2, hot: Math.random() < 0.5 });
+  }
+  F.embers = F.embers.filter(em => s - em.t0 < em.life);
+  for (const em of F.embers) {
+    const t = s - em.t0, k = 1 - t / em.life;
+    const x = em.x + Math.sin(s * 1.7 + em.ph) * R * 0.03 * (1 - k), y = em.y - em.v * t;
+    ctx.globalAlpha = k * (0.6 + 0.4 * Math.sin(s * 9 + em.ph));
+    const gr = em.r * 5 * dpr;
+    ctx.drawImage(glow, x - gr, y - gr, gr * 2, gr * 2);
+    ctx.fillStyle = em.hot ? 'rgb(225,235,255)' : 'rgb(190,150,255)';
+    ctx.beginPath(); ctx.arc(x, y, em.r * dpr, 0, Math.PI * 2); ctx.fill();
+  }
+  ctx.restore();
+  edgeVignette(c0, R, e, '3,2,10');
+}
+
 // Centre effect: ethereal sky plus drifting, linked, twinkling stars
 function drawStars(s, c0, R) {
   drawEtherealSky(s, c0, R);
@@ -1310,6 +1399,7 @@ const EFFECTS = {
   water: { draw: drawWater, flare: impactFlare, label: 'A dark pond surface; things occasionally drop in and send out ripples' },
   blossom: { draw: drawBlossom, flare: impactFlare, label: 'Glowing blossom petals drifting down through a violet sky' },
   ocean: { draw: drawOcean, flare: impactFlare, label: 'A moonlit night ocean with glittering waves and shooting stars' },
+  fire: { draw: drawFire, flare: impactFlare, label: 'Violet and blue spirit flames with rising embers' },
   aurora: { draw: (s, c0, R, e) => drawPlasma(s, c0, R, e, AURORA_LUT), flare: impactFlare, label: 'A circle filled with swirling green and blue aurora' },
 };
 
