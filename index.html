@@ -32,6 +32,7 @@
   <option value="aurora">Aurora</option>
   <option value="starfield">Star field</option>
   <option value="rain">Rain</option>
+  <option value="water">Water</option>
 </select>
 <canvas id="c" role="img" aria-label="A circle filled with twinkling stars"></canvas>
 <script>
@@ -166,18 +167,20 @@ const STAR_COLOURS = [ // [r,g,b, weight]: blue O/B, blue-white A, white F, yell
   ['155,176,255', 0.1], ['202,215,255', 0.25], ['248,247,255', 0.35], ['255,244,234', 0.2], ['255,210,161', 0.1],
 ];
 
+// Fractal noise shared by generated textures (nebula, pond floor), roughly 0..1
+const hash = (x, y) => { const h = Math.sin(x * 127.1 + y * 311.7) * 43758.5453; return h - Math.floor(h); };
+const noise = (x, y) => { // smooth value noise, 0..1
+  const xi = Math.floor(x), yi = Math.floor(y), xf = x - xi, yf = y - yi;
+  const sx = xf * xf * (3 - 2 * xf), sy = yf * yf * (3 - 2 * yf);
+  const a = hash(xi, yi), b = hash(xi + 1, yi), c2 = hash(xi, yi + 1), d2 = hash(xi + 1, yi + 1);
+  return a + (b - a) * sx + (c2 - a) * sy + (a - b - c2 + d2) * sx * sy;
+};
+const fbm = (x, y) => { let v = 0, amp = 0.5; for (let o = 0; o < 5; o++) { v += amp * noise(x, y); x *= 2.03; y *= 2.03; amp *= 0.5; } return v; };
+
 function makeNebula() {
   const N = 192, cv = document.createElement('canvas');
   cv.width = cv.height = N;
   const c = cv.getContext('2d'), img = c.createImageData(N, N), d = img.data;
-  const hash = (x, y) => { const h = Math.sin(x * 127.1 + y * 311.7) * 43758.5453; return h - Math.floor(h); };
-  const noise = (x, y) => { // smooth value noise, 0..1
-    const xi = Math.floor(x), yi = Math.floor(y), xf = x - xi, yf = y - yi;
-    const sx = xf * xf * (3 - 2 * xf), sy = yf * yf * (3 - 2 * yf);
-    const a = hash(xi, yi), b = hash(xi + 1, yi), c2 = hash(xi, yi + 1), d2 = hash(xi + 1, yi + 1);
-    return a + (b - a) * sx + (c2 - a) * sy + (a - b - c2 + d2) * sx * sy;
-  };
-  const fbm = (x, y) => { let v = 0, amp = 0.5; for (let o = 0; o < 5; o++) { v += amp * noise(x, y); x *= 2.03; y *= 2.03; amp *= 0.5; } return v; };
   for (let j = 0; j < N; j++) for (let i = 0; i < N; i++) {
     const x = i / N * 4, y = j / N * 4;
     // warping the lookup by more noise turns blobs into wisps and filaments
@@ -408,6 +411,168 @@ function drawRain(s, c0, R, e) {
       ctx.beginPath();
       ctx.arc(sp.x + d.vx * t, sp.y + d.vy * t + fall, d.r * dpr, 0, Math.PI * 2);
       ctx.fill();
+    }
+  }
+  ctx.restore();
+}
+
+// Centre effect: water. Top-down pond surface: a 2D height-field wave simulation, shaded and
+// refracting a noise "pond floor". Every so often something drops in and sends out ripples that
+// bounce off the circle's edge; shooting-star hits ripple the edge too.
+const WATER_N = 180;      // simulation grid cells across
+const WATER_OVER = 1.05;  // grid covers 1.05R so an outward rim wave never shows its edge
+const WATER_FALL = 0.7, WATER_SPLASH = 0.5; // seconds: item falling, splash droplets
+let water = null;
+
+function makeWater() {
+  const N = WATER_N, cv = document.createElement('canvas');
+  cv.width = cv.height = N;
+  const cx = cv.getContext('2d'), img = cx.createImageData(N, N);
+  const mask = new Uint8Array(N * N), floor = new Uint8ClampedArray(N * N * 3);
+  const rIn = N / 2 / WATER_OVER - 1;
+  for (let y = 0; y < N; y++) for (let x = 0; x < N; x++) {
+    const i = y * N + x;
+    mask[i] = Math.hypot(x - N / 2, y - N / 2) < rIn ? 1 : 0; // cells outside stay 0 = reflecting wall
+    const n = fbm(x / N * 5, y / N * 5), n2 = fbm(x / N * 12 + 20, y / N * 12);
+    floor[i * 3] = 5 + 12 * n;                     // deep blue-teal floor with soft mottling
+    floor[i * 3 + 1] = 20 + 40 * n + 10 * n2;
+    floor[i * 3 + 2] = 35 + 45 * n + 10 * n2;
+    img.data[i * 4] = floor[i * 3]; img.data[i * 4 + 1] = floor[i * 3 + 1];
+    img.data[i * 4 + 2] = floor[i * 3 + 2]; img.data[i * 4 + 3] = 255;
+  }
+  return { cv, cx, img, mask, floor, cur: new Float32Array(N * N), prev: new Float32Array(N * N),
+    acc: 0, last: 0, nextDrop: null, item: null, splash: null, lastShot: null, bobs: [] };
+}
+
+// Two-buffer wave equation step with damping. Uses the 9-point (isotropic) Laplacian, which
+// includes diagonal neighbours so ripples spread as true circles instead of slightly square.
+// next = 2·cur − prev + ½·L, with L = (4·edges + corners − 20·cur) / 6
+function waterStep(W) {
+  const N = WATER_N, c = W.cur, p = W.prev, m = W.mask;
+  for (let i = N; i < N * N - N; i++) {
+    if (!m[i]) continue;
+    const edges = c[i - 1] + c[i + 1] + c[i - N] + c[i + N];
+    const corners = c[i - N - 1] + c[i - N + 1] + c[i + N - 1] + c[i + N + 1];
+    p[i] = (c[i] / 3 + edges / 3 + corners / 12 - p[i]) * 0.986;
+  }
+  W.cur = p; W.prev = c;
+}
+
+// After an impact the surface at that spot bobs up and down for a moment, like the real
+// splash column collapsing; each bob sends out another ring. Decaying sine at BOB_HZ.
+const BOB_HZ = 3.5, BOB_DECAY = 0.45, BOB_TIME = 1.4; // Hz, seconds, seconds
+function waterBob(W) {
+  for (const b of W.bobs) {
+    b.t += 1 / 60;
+    waterPoke(W, b.gx, b.gy, 1.5, b.amp * 0.35 * Math.sin(2 * Math.PI * BOB_HZ * b.t) * Math.exp(-b.t / BOB_DECAY));
+  }
+  W.bobs = W.bobs.filter(b => b.t < BOB_TIME);
+}
+
+// Push the surface down in a smooth dimple of radius rad (cells) around grid point gx, gy
+function waterPoke(W, gx, gy, rad, amp) {
+  const N = WATER_N;
+  const k = Math.ceil(rad); // whole-cell loop; rad itself may be fractional
+  for (let dy = -k; dy <= k; dy++) for (let dx = -k; dx <= k; dx++) {
+    const d = Math.hypot(dx, dy), x = Math.round(gx) + dx, y = Math.round(gy) + dy;
+    if (d > rad || x < 0 || y < 0 || x >= N || y >= N) continue;
+    const i = y * N + x;
+    if (W.mask[i]) W.cur[i] -= amp * 0.5 * (1 + Math.cos(Math.PI * d / rad));
+  }
+}
+
+function drawWater(s, c0, R, e) {
+  const dpr = devicePixelRatio, N = WATER_N;
+  if (!water) water = makeWater();
+  const W = water;
+  const dt = Math.min(0.05, Math.max(0, s - W.last)); // clamp so a hidden tab doesn't jump
+  W.last = s;
+  const x0 = c0 - R * WATER_OVER, cell = R * 2 * WATER_OVER / N; // canvas px per grid cell
+  const toGrid = (px, py) => [(px - x0) / cell, (py - x0) / cell];
+
+  // Something drops in every 3-8s (first after ~2s); reschedule if we were away
+  if (W.nextDrop === null || s - W.nextDrop > 1) W.nextDrop = s + 2 + Math.random() * 2;
+  if (!W.item && s >= W.nextDrop) {
+    const a = Math.random() * Math.PI * 2, d = Math.sqrt(Math.random()) * R * 0.75;
+    W.item = { x: c0 + Math.cos(a) * d, y: c0 + Math.sin(a) * d, t0: s, pebble: Math.random() < 0.5 };
+  }
+  if (W.item && s - W.item.t0 >= WATER_FALL) {
+    const it = W.item, [gx, gy] = toGrid(it.x, it.y);
+    waterPoke(W, gx, gy, it.pebble ? 4 : 3, it.pebble ? 140 : 90);
+    W.bobs.push({ gx, gy, amp: it.pebble ? 140 : 90, t: 0 }); // surface keeps bobbing -> trailing rings
+    W.splash = { x: it.x, y: it.y, t0: s, dirs: Array.from({ length: 9 }, (_, k) => k / 9 * Math.PI * 2 + Math.random() * 0.5) };
+    W.item = null;
+    W.nextDrop = s + 3 + Math.random() * 5;
+  }
+  // A shooting star hitting the rim ripples the water at that edge
+  if (shot && shot.hit && W.lastShot !== shot.t0) {
+    W.lastShot = shot.t0;
+    const [gx, gy] = toGrid(c0 + (shot.px - c0) * 0.95, c0 + (shot.py - c0) * 0.95);
+    waterPoke(W, gx, gy, 4, 80);
+  }
+
+  // Fixed 60Hz simulation, at most 3 steps a frame; faint random ticks keep the surface alive
+  W.acc += dt;
+  for (let n = 0; W.acc >= 1 / 60 && n < 3; n++) {
+    W.acc -= 1 / 60;
+    if (Math.random() < 0.02) waterPoke(W, N * (0.2 + Math.random() * 0.6), N * (0.2 + Math.random() * 0.6), 1, 5);
+    waterBob(W);
+    waterStep(W);
+  }
+  W.acc = Math.min(W.acc, 1 / 60);
+
+  // Shade: slope lights ripples from the top-left, refracts the floor, and adds sparkle on crests
+  const h = W.cur, d = W.img.data, f = W.floor, gain = 0.85 + 0.3 * e;
+  for (let y = 1; y < N - 1; y++) for (let x = 1; x < N - 1; x++) {
+    const i = y * N + x;
+    if (!W.mask[i]) continue;
+    const dx = h[i + 1] - h[i - 1], dy = h[i + N] - h[i - N];
+    const sx = Math.min(N - 1, Math.max(0, x + (dx * 0.25) | 0));
+    const sy = Math.min(N - 1, Math.max(0, y + (dy * 0.25) | 0));
+    const fi = (sy * N + sx) * 3, o = i * 4;
+    const shade = -(dx + dy) * 1.3;
+    const spec = shade > 4 ? (shade - 4) ** 1.3 * 0.8 : 0;
+    d[o] = f[fi] * gain + shade * 0.5 + spec;
+    d[o + 1] = f[fi + 1] * gain + shade * 0.8 + spec;
+    d[o + 2] = f[fi + 2] * gain + shade + spec;
+  }
+  W.cx.putImageData(W.img, 0, 0);
+  ctx.imageSmoothingEnabled = true;
+  ctx.imageSmoothingQuality = 'high';
+  ctx.drawImage(W.cv, x0, x0, R * 2 * WATER_OVER, R * 2 * WATER_OVER);
+  edgeVignette(c0, R, e, '2,8,14');
+
+  ctx.save();
+  // Falling item, seen from above: shrinks as it falls away, its shadow sharpening below it
+  if (W.item) {
+    const it = W.item, p = (s - it.t0) / WATER_FALL;
+    ctx.globalAlpha = 0.15 + 0.35 * p;
+    ctx.fillStyle = 'rgb(0,5,10)';
+    ctx.beginPath(); ctx.arc(it.x, it.y, (3 + 9 * (1 - p)) * dpr, 0, Math.PI * 2); ctx.fill();
+    const r = (3 + 15 * (1 - p) ** 1.5) * dpr;
+    const g = ctx.createRadialGradient(it.x - r * 0.3, it.y - r * 0.3, 0, it.x, it.y, r);
+    if (it.pebble) { g.addColorStop(0, 'rgb(170,160,150)'); g.addColorStop(1, 'rgb(60,55,50)'); }
+    else { g.addColorStop(0, 'rgba(230,245,255,0.95)'); g.addColorStop(1, 'rgba(90,150,220,0.6)'); }
+    ctx.globalAlpha = 1;
+    ctx.fillStyle = g;
+    ctx.beginPath(); ctx.arc(it.x, it.y, r, 0, Math.PI * 2); ctx.fill();
+  }
+  // Splash: bright crown ring plus droplets thrown outward that rise towards you and fall back
+  if (W.splash) {
+    const sp = W.splash, p = (s - sp.t0) / WATER_SPLASH;
+    if (p >= 1) W.splash = null;
+    else {
+      ctx.globalCompositeOperation = 'lighter';
+      ctx.globalAlpha = (1 - p) * 0.6;
+      ctx.strokeStyle = 'rgb(190,225,255)';
+      ctx.lineWidth = 1.2 * dpr;
+      ctx.beginPath(); ctx.arc(sp.x, sp.y, (3 + 14 * p) * dpr, 0, Math.PI * 2); ctx.stroke();
+      ctx.fillStyle = 'rgb(200,230,255)';
+      ctx.globalAlpha = (1 - p) * 0.9;
+      for (const a of sp.dirs) {
+        const dist = (4 + 22 * p) * dpr, rr = (0.8 + 1.6 * Math.sin(Math.PI * p)) * dpr;
+        ctx.beginPath(); ctx.arc(sp.x + Math.cos(a) * dist, sp.y + Math.sin(a) * dist, rr, 0, Math.PI * 2); ctx.fill();
+      }
     }
   }
   ctx.restore();
@@ -856,6 +1021,7 @@ const EFFECTS = {
   plasma: { draw: (s, c0, R, e) => drawPlasma(s, c0, R, e, PLASMA_LUT), flare: impactFlare, label: 'A circle filled with swirling plasma' },
   starfield: { draw: drawStarfield, flare: impactFlare, label: 'Stars flying towards the viewer through a nebula' },
   rain: { draw: drawRain, flare: impactFlare, label: 'Rain falling across a stormy night sky, with occasional gusts of wind' },
+  water: { draw: drawWater, flare: impactFlare, label: 'A dark pond surface; things occasionally drop in and send out ripples' },
   aurora: { draw: (s, c0, R, e) => drawPlasma(s, c0, R, e, AURORA_LUT), flare: impactFlare, label: 'A circle filled with swirling green and blue aurora' },
 };
 
