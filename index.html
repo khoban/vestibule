@@ -34,6 +34,7 @@
   <option value="rain">Rain</option>
   <option value="water">Water</option>
   <option value="blossom">Blossom</option>
+  <option value="ocean">Ocean</option>
 </select>
 <canvas id="c" role="img" aria-label="A circle filled with twinkling stars"></canvas>
 <script>
@@ -689,6 +690,200 @@ function drawBlossom(s, c0, R, e) {
   ctx.restore();
 }
 
+// Centre effect: night ocean. Horizon across the middle; above it a violet sky with twinkling
+// stars, a glowing moon and occasional shooting stars; below it perspective wave lines lit by a
+// moonlight path that glitters with sparkling glints.
+let ocean = null;
+const OCEAN_ROWS = 28;
+
+function makeMoon() {
+  const N = 96, cv = document.createElement('canvas');
+  cv.width = cv.height = N;
+  const c = cv.getContext('2d'), img = c.createImageData(N, N), d = img.data;
+  for (let y = 0; y < N; y++) for (let x = 0; x < N; x++) {
+    const dx = (x + 0.5) / N * 2 - 1, dy = (y + 0.5) / N * 2 - 1, r = Math.hypot(dx, dy);
+    if (r > 1) continue;
+    const maria = Math.max(0, fbm(x / N * 4 + 3, y / N * 4 + 9) - 0.5) * 2.5; // darker "seas"
+    const limb = 0.75 + 0.25 * Math.sqrt(1 - r * r);                       // dimmer towards the edge
+    const o = (y * N + x) * 4;
+    d[o] = (232 - 70 * maria) * limb;      // pale lavender-white, ethereal rather than grey
+    d[o + 1] = (230 - 65 * maria) * limb;
+    d[o + 2] = (250 - 40 * maria) * limb;
+    d[o + 3] = 255 * Math.min(1, (1 - r) * N / 2); // anti-aliased rim
+  }
+  c.putImageData(img, 0, 0);
+  return cv;
+}
+
+function makeOcean(c0, R) {
+  const stars = [];
+  while (stars.length < 90) { // random points in the circle's upper half
+    const x = (Math.random() * 2 - 1), y = -Math.random();
+    if (Math.hypot(x, y) < 0.97 && y < -0.04) stars.push({ x, y, r: 0.4 + Math.random() ** 3 * 1.4, ph: Math.random() * 6.3, f: 0.5 + Math.random() * 1.5 });
+  }
+  const glints = Array.from({ length: 260 }, () => {
+    const wide = Math.random() < 0.15;                   // a few stray sparkles away from the moon path
+    return {
+      t: Math.random() ** 0.8,                            // depth: 0 at horizon, 1 at the bottom
+      off: (Math.random() + Math.random() + Math.random() - 1.5) / 1.5 * (wide ? 3 : 1),
+      ph: Math.random() * 6.3, f: 1.5 + Math.random() * 3, dim: wide ? 0.4 : 1,
+    };
+  });
+  // fish: first 5-10s in, then 8-18s after each; each swim lasts 4-6s (gustTick gives timing + fade)
+  const fishG = { first: [5, 10], gap: [8, 18], dur: [4, 6], amp: [1, 1], at: null, cur: null };
+  return { stars, glints, moon: makeMoon(), met: null, metAt: null, fishG };
+}
+
+function drawOcean(s, c0, R, e) {
+  const dpr = devicePixelRatio;
+  if (!ocean) ocean = makeOcean(c0, R);
+  const O = ocean, glowK = 0.8 + 0.3 * e; // everything moonlit brightens with the breath
+  const mx = c0 + R * 0.3, my = c0 - R * 0.42, mr = R * 0.1;
+
+  // Sky and sea
+  const sky = ctx.createLinearGradient(0, c0 - R, 0, c0);
+  sky.addColorStop(0, '#05030c');
+  sky.addColorStop(0.7, '#1c1240');
+  sky.addColorStop(1, '#2a2f6e');
+  ctx.fillStyle = sky;
+  ctx.fillRect(0, 0, size, c0);
+  const sea = ctx.createLinearGradient(0, c0, 0, c0 + R);
+  sea.addColorStop(0, '#161c44');
+  sea.addColorStop(1, '#03040c');
+  ctx.fillStyle = sea;
+  ctx.fillRect(0, c0, size, size - c0);
+
+  ctx.save();
+  ctx.globalCompositeOperation = 'lighter';
+
+  // Sky stars
+  ctx.fillStyle = '#fff';
+  for (const st of O.stars) {
+    ctx.globalAlpha = 0.3 + 0.6 * (0.5 + 0.5 * Math.sin(s * st.f + st.ph));
+    ctx.beginPath(); ctx.arc(c0 + st.x * R, c0 + st.y * R, st.r * dpr, 0, Math.PI * 2); ctx.fill();
+  }
+
+  // Moon: wide soft halo, then the disc
+  const halo = ctx.createRadialGradient(mx, my, mr * 0.9, mx, my, mr * 5);
+  halo.addColorStop(0, `rgba(200,200,255,${0.3 * glowK})`);
+  halo.addColorStop(1, 'rgba(120,110,220,0)');
+  ctx.globalAlpha = 1;
+  ctx.fillStyle = halo;
+  ctx.fillRect(0, 0, size, c0);
+  ctx.globalCompositeOperation = 'source-over';
+  ctx.drawImage(O.moon, mx - mr, my - mr, mr * 2, mr * 2);
+  ctx.globalCompositeOperation = 'lighter';
+
+  // Shooting stars across the sky every 4-10s (first ~3s in); reschedule if we were away
+  if (O.metAt === null || (!O.met && s - O.metAt > 1)) O.metAt = s + 2 + Math.random() * 2;
+  if (!O.met && s >= O.metAt) {
+    const dir = Math.random() < 0.5 ? 1 : -1, a = 0.35 + Math.random() * 0.4; // slanting down
+    O.met = { x: c0 + (Math.random() - 0.5 - dir * 0.2) * R * 1.2, y: c0 - R * (0.45 + Math.random() * 0.4),
+      dx: Math.cos(a) * dir, dy: Math.sin(a), t0: s, dur: 0.7 + Math.random() * 0.5 };
+    O.metAt = s + O.met.dur + 4 + Math.random() * 6;
+  }
+  if (O.met) {
+    const m = O.met, t = s - m.t0, p = t / m.dur;
+    if (p >= 1) O.met = null;
+    else {
+      const sp = R * 0.9, len = R * 0.22 * Math.min(1, t / 0.2);
+      const hx = m.x + m.dx * sp * t, hy = m.y + m.dy * sp * t;
+      if (hy < c0) {
+        const g = ctx.createLinearGradient(hx, hy, hx - m.dx * len, hy - m.dy * len);
+        g.addColorStop(0, 'rgba(235,240,255,0.95)');
+        g.addColorStop(1, 'rgba(150,140,255,0)');
+        ctx.globalAlpha = Math.sin(Math.PI * p);
+        ctx.strokeStyle = g;
+        ctx.lineWidth = 1.5 * dpr;
+        ctx.lineCap = 'round';
+        ctx.beginPath(); ctx.moveTo(hx - m.dx * len, hy - m.dy * len); ctx.lineTo(hx, hy); ctx.stroke();
+      }
+    }
+  }
+
+  // Moonlight path: a soft column of light on the water under the moon
+  ctx.globalAlpha = 0.22 * glowK;
+  ctx.drawImage(glow, mx - R * 0.2, c0 - R * 0.05, R * 0.4, R * 1.1);
+
+  // Waves: rows packed tight at the horizon, spreading towards the viewer; each row is lit
+  // most where it crosses the moonlight path
+  for (let k = 0; k < OCEAN_ROWS; k++) {
+    const t = ((k + 1) / OCEAN_ROWS) ** 1.8, y0 = c0 + t * R;
+    const amp = (0.6 + 5 * t) * dpr, freq = 14 / (0.25 + t), w = R * (0.08 + 0.25 * t);
+    const g = ctx.createLinearGradient(c0 - R, 0, c0 + R, 0);
+    const at = x => Math.min(1, Math.max(0, (x - (c0 - R)) / (2 * R)));
+    g.addColorStop(0, 'rgba(80,100,180,0.12)');
+    g.addColorStop(at(mx - w * 2), 'rgba(90,110,190,0.18)');
+    g.addColorStop(at(mx), `rgba(205,215,255,${0.55 * glowK})`);
+    g.addColorStop(at(mx + w * 2), 'rgba(90,110,190,0.18)');
+    g.addColorStop(1, 'rgba(80,100,180,0.12)');
+    ctx.globalAlpha = 0.5 + 0.5 * t;
+    ctx.strokeStyle = g;
+    ctx.lineWidth = (0.6 + 1.4 * t) * dpr;
+    ctx.beginPath();
+    for (let x = c0 - R; x <= c0 + R; x += 6 * dpr) {
+      const ph = (x - c0) / R * freq + s * (0.6 + 0.6 * t) + k * 1.7;
+      const y = y0 + amp * (0.6 * Math.sin(ph) + 0.4 * Math.sin(ph * 1.9 - s * 0.7 + k));
+      x === c0 - R ? ctx.moveTo(x, y) : ctx.lineTo(x, y);
+    }
+    ctx.stroke();
+  }
+
+  // Fish just under the surface: a small bulge at its head and a V-shaped wake. The wake is
+  // rings left behind along its path, each spreading with age; because the fish outruns the
+  // rings they form a V. Rings are squashed vertically for perspective.
+  const { g: fishFade } = gustTick(O.fishG, s);
+  const F = O.fishG.cur;
+  if (F) {
+    if (F.depth === undefined) {
+      F.depth = 0.25 + Math.random() * 0.6;
+      F.x0 = c0 - F.dir * R * (0.15 + Math.random() * 0.35);
+    }
+    const sc = 0.3 + F.depth;                          // nearer = bigger and faster on screen
+    const sq = 0.18 + 0.25 * F.depth;                  // vertical squash
+    const v = R * 0.12 * sc;
+    const pos = tau => [F.x0 + F.dir * v * tau, c0 + F.depth * R + Math.sin(tau * 1.3) * R * 0.01 * sc];
+    const tau = s - F.t0;
+    const moonlit = x => 0.5 + 0.8 * Math.exp(-(((x - mx) / (R * 0.25)) ** 2));
+    ctx.strokeStyle = 'rgb(170,185,240)';
+    ctx.lineWidth = (0.6 + 0.8 * F.depth) * dpr;
+    for (let j = 1; j <= 12; j++) {
+      const a = j * 0.12;
+      if (tau - a < 0) break;
+      const [wx, wy] = pos(tau - a), rx = a * R * 0.06 * sc;
+      ctx.globalAlpha = fishFade * (1 - a / 1.5) * 0.45 * moonlit(wx) * glowK;
+      ctx.beginPath(); ctx.ellipse(wx, wy, rx, rx * sq, 0, 0, Math.PI * 2); ctx.stroke();
+    }
+    const [hx, hy] = pos(tau), hr = 7 * sc * dpr;
+    ctx.globalAlpha = fishFade * 0.7 * moonlit(hx) * glowK;
+    ctx.beginPath(); ctx.ellipse(hx, hy, hr, hr * sq * 1.6, 0, Math.PI, Math.PI * 2); ctx.stroke(); // bulge
+  }
+
+  // Glints: sharp flickering sparkles along the moonlight path, wider and bigger nearer the viewer
+  for (const gl of O.glints) {
+    const b = Math.max(0, Math.sin(s * gl.f + gl.ph)) ** 10; // mostly off, brief bright flashes
+    if (b < 0.05) continue;
+    const x = mx + gl.off * R * (0.06 + 0.3 * gl.t) + Math.sin(s * 0.5 + gl.ph) * R * 0.01;
+    const y = c0 + gl.t * R + Math.sin(s * 1.3 + gl.ph) * (1 + 3 * gl.t) * dpr;
+    const gw = (2 + 7 * gl.t) * dpr * (0.5 + b), gh = gw * 0.35; // flattened: light lying on the water
+    ctx.globalAlpha = b * gl.dim * glowK;
+    ctx.drawImage(glow, x - gw, y - gh, gw * 2, gh * 2);
+    ctx.fillRect(x - 0.5 * dpr, y - 0.5 * dpr, dpr, dpr);
+  }
+
+  // Haze along the horizon
+  const hz = ctx.createLinearGradient(0, c0 - R * 0.08, 0, c0 + R * 0.04);
+  hz.addColorStop(0, 'rgba(120,130,210,0)');
+  hz.addColorStop(0.65, `rgba(120,130,210,${0.18 * glowK})`);
+  hz.addColorStop(1, 'rgba(120,130,210,0)');
+  ctx.globalAlpha = 1;
+  ctx.fillStyle = hz;
+  ctx.fillRect(0, c0 - R * 0.08, size, R * 0.12);
+  ctx.restore();
+
+  edgeVignette(c0, R, e, '5,3,12');
+}
+
 // Centre effect: ethereal sky plus drifting, linked, twinkling stars
 function drawStars(s, c0, R) {
   drawEtherealSky(s, c0, R);
@@ -1114,6 +1309,7 @@ const EFFECTS = {
   rain: { draw: drawRain, flare: impactFlare, label: 'Rain falling across a stormy night sky, with occasional gusts of wind' },
   water: { draw: drawWater, flare: impactFlare, label: 'A dark pond surface; things occasionally drop in and send out ripples' },
   blossom: { draw: drawBlossom, flare: impactFlare, label: 'Glowing blossom petals drifting down through a violet sky' },
+  ocean: { draw: drawOcean, flare: impactFlare, label: 'A moonlit night ocean with glittering waves and shooting stars' },
   aurora: { draw: (s, c0, R, e) => drawPlasma(s, c0, R, e, AURORA_LUT), flare: impactFlare, label: 'A circle filled with swirling green and blue aurora' },
 };
 
