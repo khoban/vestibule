@@ -27,17 +27,23 @@
 </head>
 <body>
 <select id="effect" aria-label="Centre effect">
-  <option value="stars">Stars</option>
-  <option value="plasma">Plasma</option>
-  <option value="aurora">Aurora</option>
-  <option value="starfield">Star field</option>
-  <option value="rain">Rain</option>
-  <option value="water">Water</option>
-  <option value="blossom">Blossom</option>
-  <option value="ocean">Ocean</option>
-  <option value="fire">Fire</option>
-  <option value="grass">Grass</option>
-  <option value="ice">Ice</option>
+  <optgroup label="Effects">
+    <option value="stars">Stars</option>
+    <option value="plasma">Plasma</option>
+    <option value="aurora">Aurora</option>
+    <option value="starfield">Star field</option>
+    <option value="rain">Rain</option>
+    <option value="water">Water</option>
+    <option value="blossom">Blossom</option>
+    <option value="fire">Fire</option>
+    <option value="ice">Ice</option>
+    <option value="underwater">Underwater</option>
+  </optgroup>
+  <optgroup label="Scenes">
+    <option value="ocean">Ocean</option>
+    <option value="grass">Grass</option>
+    <option value="dunes">Dunes</option>
+  </optgroup>
 </select>
 <canvas id="c" role="img" aria-label="A circle filled with twinkling stars"></canvas>
 <script>
@@ -491,6 +497,25 @@ function waterPoke(W, gx, gy, rad, amp) {
   }
 }
 
+// Shared by water and underwater: a shooting-star rim hit ripples the edge, then the sim runs
+// at a fixed 60Hz (at most 3 steps a frame) with faint random ticks to keep the surface alive
+function waterAdvance(W, dt, toGrid, c0) {
+  const N = WATER_N;
+  if (shot && shot.hit && W.lastShot !== shot.t0) {
+    W.lastShot = shot.t0;
+    const [gx, gy] = toGrid(c0 + (shot.px - c0) * 0.95, c0 + (shot.py - c0) * 0.95);
+    waterPoke(W, gx, gy, 4, 80);
+  }
+  W.acc += dt;
+  for (let n = 0; W.acc >= 1 / 60 && n < 3; n++) {
+    W.acc -= 1 / 60;
+    if (Math.random() < 0.02) waterPoke(W, N * (0.2 + Math.random() * 0.6), N * (0.2 + Math.random() * 0.6), 1, 5);
+    waterBob(W);
+    waterStep(W);
+  }
+  W.acc = Math.min(W.acc, 1 / 60);
+}
+
 function drawWater(s, c0, R, e) {
   const dpr = devicePixelRatio, N = WATER_N;
   if (!water) water = makeWater();
@@ -514,22 +539,7 @@ function drawWater(s, c0, R, e) {
     W.item = null;
     W.nextDrop = s + 3 + Math.random() * 5;
   }
-  // A shooting star hitting the rim ripples the water at that edge
-  if (shot && shot.hit && W.lastShot !== shot.t0) {
-    W.lastShot = shot.t0;
-    const [gx, gy] = toGrid(c0 + (shot.px - c0) * 0.95, c0 + (shot.py - c0) * 0.95);
-    waterPoke(W, gx, gy, 4, 80);
-  }
-
-  // Fixed 60Hz simulation, at most 3 steps a frame; faint random ticks keep the surface alive
-  W.acc += dt;
-  for (let n = 0; W.acc >= 1 / 60 && n < 3; n++) {
-    W.acc -= 1 / 60;
-    if (Math.random() < 0.02) waterPoke(W, N * (0.2 + Math.random() * 0.6), N * (0.2 + Math.random() * 0.6), 1, 5);
-    waterBob(W);
-    waterStep(W);
-  }
-  W.acc = Math.min(W.acc, 1 / 60);
+  waterAdvance(W, dt, toGrid, c0);
 
   // Shade: slope lights ripples from the top-left, refracts the floor, and adds sparkle on crests
   const h = W.cur, d = W.img.data, f = W.floor, gain = 0.85 + 0.3 * e;
@@ -1258,6 +1268,327 @@ function drawIce(s, c0, R, e) {
   edgeVignette(c0, R, e, '5,3,12');
 }
 
+// Centre effect: moonlit sand dunes under the night sky. Five dune ridges, hazy lavender far
+// away to dark violet up close, drifting past slowly with parallax. Ridges are asymmetric
+// (gentle windward side, steep lee side); crests catch the moonlight on the side facing the
+// moon, and the nearest dune carries wind ripples. Gusts blow sand off the crests.
+let dunes = null;
+const DUNE_LAYERS = 5;
+const duneGusts = { first: [5, 10], gap: [8, 16], dur: [2.5, 4.5], amp: [0.6, 1], at: null, cur: null }; // amp = sand blown, 0..1
+
+function makeDunes() {
+  const layers = Array.from({ length: DUNE_LAYERS }, (_, k) => {
+    const t = k / (DUNE_LAYERS - 1);                    // 0 far .. 1 near
+    return {
+      t, base: 0.05 + 0.8 * t ** 1.4, amp: 0.07 + 0.38 * t, // in R, below the horizon
+      freq: 3.2 - 1.6 * t, pan: 0.006 + 0.03 * t,          // ridge spacing; drift speed (R/s)
+      ph: [Math.random() * 6.3, Math.random() * 6.3, Math.random() * 6.3],
+    };
+  });
+  return { sky: makeNightSky(), layers, sand: [], last: 0 };
+}
+
+function drawDunes(s, c0, R, e) {
+  const dpr = devicePixelRatio;
+  if (!dunes) dunes = makeDunes();
+  const D = dunes, glowK = 0.8 + 0.3 * e, mx = c0 + R * MOON.x;
+  const dt = Math.min(0.05, Math.max(0, s - D.last));
+  D.last = s;
+  const { push, g } = gustTick(duneGusts, s);
+
+  drawNightSky(D.sky, s, c0, R, e);
+  ctx.fillStyle = '#2a2f6e';                            // distant desert floor, same as the horizon
+  ctx.fillRect(0, c0, size, size - c0);
+
+  const step = 4 * dpr, x0 = c0 - R * 1.05, x1 = c0 + R * 1.05;
+  const at = x => Math.min(1, Math.max(0, (x - (c0 - R)) / (2 * R)));
+  for (const L of D.layers) {
+    const ridge = x => {                                 // asymmetric dune profile
+      const th = ((x - c0) / R + s * L.pan) * L.freq + L.ph[0];
+      // skewing the phase squeezes one side of each crest: gentle windward slope, steep lee
+      const f = Math.cos(th + 0.75 * Math.sin(th)) + 0.25 * Math.sin(1.7 * th + L.ph[1]) + 0.1 * Math.sin(3.1 * th + L.ph[2]);
+      return c0 + R * (L.base - L.amp * (0.5 + 0.38 * f));
+    };
+    const pts = [];
+    for (let x = x0; x <= x1 + step; x += step) pts.push([x, ridge(x)]);
+
+    // Body: lighter at the crest, darker at the foot; far layers hazy lavender, near dark violet
+    const mix = (a, b) => Math.round(a + (b - a) * L.t);
+    const top = c0 + R * (L.base - L.amp * 0.9);
+    const body = ctx.createLinearGradient(0, top, 0, c0 + R);
+    body.addColorStop(0, `rgb(${mix(88, 62)},${mix(82, 44)},${mix(170, 118)})`);
+    body.addColorStop(1, `rgb(${mix(46, 14)},${mix(42, 8)},${mix(104, 32)})`);
+    ctx.beginPath();
+    ctx.moveTo(x0, c0 + R * 1.1);
+    for (const [x, y] of pts) ctx.lineTo(x, y);
+    ctx.lineTo(x1 + step, c0 + R * 1.1);
+    ctx.closePath();
+    ctx.fillStyle = body;
+    ctx.fill();
+
+    // Shadow on slopes that rise to the right (facing away from the moon): a band under the
+    // ridge, darker the steeper the slope (so it fades in and out smoothly) and fading
+    // downwards in three steps; binned by strength so it's a handful of fills
+    const sd = R * (0.04 + 0.12 * L.t) / 3, shade = Array.from({ length: 12 }, () => new Path2D());
+    for (let i = 1; i < pts.length; i++) {
+      const [xa, ya] = pts[i - 1], [xb, yb] = pts[i];
+      const k = Math.min(3, (ya - yb) / step * 6 | 0);   // 0 = flat/lit .. 3 = steep shadow
+      if (k <= 0) continue;
+      for (let j = 0; j < 3; j++) {
+        const p = shade[k * 3 + j];
+        p.moveTo(xa, ya + sd * j); p.lineTo(xb, yb + sd * j); p.lineTo(xb, yb + sd * (j + 1)); p.lineTo(xa, ya + sd * (j + 1)); p.closePath();
+      }
+    }
+    for (let k = 1; k < 4; k++) for (let j = 0; j < 3; j++) {
+      ctx.fillStyle = `rgba(8,4,24,${(0.15 + 0.3 * L.t) * k / 3 * (1 - j / 3)})`;
+      ctx.fill(shade[k * 3 + j]);
+    }
+
+    // Wind ripples on the nearest dune: faint lines echoing the ridge below the crest
+    if (L.t === 1) {
+      ctx.strokeStyle = 'rgba(150,140,230,0.12)';
+      ctx.lineWidth = dpr;
+      for (let j = 1; j <= 7; j++) {
+        ctx.beginPath();
+        pts.forEach(([x, y], i) => {
+          const ry = y + j * R * 0.035 + Math.sin(x / R * 30 + j * 1.7) * R * 0.004;
+          i ? ctx.lineTo(x, ry) : ctx.moveTo(x, ry);
+        });
+        ctx.stroke();
+      }
+    }
+
+    // Moonlit crest: bright where the slope faces the moon (descending to the right), and
+    // brightest in line with the moon; batched into 4 brightness bands
+    const bands = [new Path2D(), new Path2D(), new Path2D(), new Path2D()];
+    for (let i = 1; i < pts.length; i++) {
+      const [xa, ya] = pts[i - 1], [xb, yb] = pts[i];
+      const lit = Math.max(0, (yb - ya) / step) * 3 + 0.15;
+      const b = Math.min(3, lit * 3 | 0);
+      bands[b].moveTo(xa, ya); bands[b].lineTo(xb, yb);
+    }
+    const grad = ctx.createLinearGradient(c0 - R, 0, c0 + R, 0);
+    grad.addColorStop(0, 'rgb(150,140,230)');
+    grad.addColorStop(at(mx), 'rgb(235,225,255)');
+    grad.addColorStop(1, 'rgb(150,140,230)');
+    ctx.strokeStyle = grad;
+    ctx.lineWidth = (1 + 1.5 * L.t) * dpr;
+    ctx.lineCap = 'round';
+    bands.forEach((bp, b) => { ctx.globalAlpha = (0.12 + 0.25 * b) * glowK * (1 - 0.4 * (1 - L.t)); ctx.stroke(bp); });
+    ctx.globalAlpha = 1;
+    L.ridge = ridge;                                     // kept for the blowing sand below
+  }
+
+  // Blowing sand: a few grains lift off the near crests in the breeze, streams in a gust
+  const wind = 0.08 + push * (duneGusts.cur ? duneGusts.cur.dir : 1) * 0.5; // R/s, signed
+  const rate = 0.2 + 6 * g;                              // grains spawned per frame (avg)
+  for (let n = rate + Math.random() | 0; n > 0 && D.sand.length < 400; n--) {
+    const L = D.layers[DUNE_LAYERS - 1 - (Math.random() * 3 | 0)], x = c0 + (Math.random() * 2 - 1) * R;
+    D.sand.push({ x, y: L.ridge(x), vx: wind * R * (0.6 + 0.8 * Math.random()), vy: -R * (0.02 + 0.05 * Math.random()),
+      t0: s, life: 1 + Math.random() * 1.5, near: L.t });
+  }
+  D.sand = D.sand.filter(gr => s - gr.t0 < gr.life);
+  ctx.fillStyle = 'rgb(220,205,255)';
+  for (const gr of D.sand) {
+    const t = s - gr.t0;
+    gr.x += gr.vx * dt;
+    gr.y += (gr.vy + R * 0.06 * t) * dt;                  // lifts, then settles
+    ctx.globalAlpha = (1 - t / gr.life) * (0.3 + 0.4 * gr.near) * glowK;
+    ctx.fillRect(gr.x, gr.y, (0.8 + gr.near) * dpr, (0.8 + gr.near) * dpr);
+  }
+  ctx.globalAlpha = 1;
+
+  // Haze along the horizon
+  const hz = ctx.createLinearGradient(0, c0 - R * 0.06, 0, c0 + R * 0.06);
+  hz.addColorStop(0, 'rgba(120,130,210,0)');
+  hz.addColorStop(0.5, `rgba(120,130,210,${0.16 * glowK})`);
+  hz.addColorStop(1, 'rgba(120,130,210,0)');
+  ctx.fillStyle = hz;
+  ctx.fillRect(0, c0 - R * 0.06, size, R * 0.12);
+  edgeVignette(c0, R, e, '5,3,12');
+}
+
+// Centre effect: underwater, looking up at the surface. The light overhead forms a bright
+// "Snell's window" in the middle (outside it the surface just reflects the dark depths).
+// The surface is the same ripple simulation as the water effect, seen from below: wave slopes
+// focus light into bright caustic lines, with a gentle swell on top. Raindrop-like drops land
+// every few seconds. God rays fan down from the sun, and bubbles rise away towards the surface.
+let under = null;
+const UNDER_RAYS = 14, UNDER_BUBBLES = 45;
+
+// Bubble look, drawn once: nearly clear middle, bright refracting rim, a crescent of light and
+// a specular dot on the side facing the light, and a faint reflection on the far side.
+// Drawn lit from +x; each bubble is rotated to face the sun.
+function makeBubbleSprite() {
+  const cv = document.createElement('canvas'), n = 128, r = 60;
+  cv.width = cv.height = n;
+  const c = cv.getContext('2d');
+  c.translate(n / 2, n / 2);
+  const g = c.createRadialGradient(0, 0, 0, 0, 0, r);
+  g.addColorStop(0, 'rgba(180,200,255,0.03)');
+  g.addColorStop(0.7, 'rgba(180,200,255,0.07)');
+  g.addColorStop(0.88, 'rgba(210,225,255,0.32)');
+  g.addColorStop(0.97, 'rgba(240,248,255,0.75)');
+  g.addColorStop(1, 'rgba(240,248,255,0)');
+  c.fillStyle = g;
+  c.beginPath(); c.arc(0, 0, r, 0, Math.PI * 2); c.fill();
+  c.lineCap = 'round';
+  c.shadowColor = 'rgba(255,255,255,0.8)';
+  c.shadowBlur = 6;
+  c.strokeStyle = 'rgba(255,255,255,0.75)';            // crescent on the lit side
+  c.lineWidth = r * 0.1;
+  c.beginPath(); c.arc(0, 0, r * 0.8, -0.7, 0.7); c.stroke();
+  c.strokeStyle = 'rgba(220,235,255,0.25)';            // faint reflection opposite
+  c.lineWidth = r * 0.06;
+  c.beginPath(); c.arc(0, 0, r * 0.75, Math.PI - 0.45, Math.PI + 0.45); c.stroke();
+  c.fillStyle = 'rgba(255,255,255,0.95)';              // specular dot
+  c.beginPath(); c.arc(r * 0.45, -r * 0.3, r * 0.13, 0, Math.PI * 2); c.fill();
+  return cv;
+}
+
+// Lone bubbles respawn near the viewer; stream bubbles come in chains from a few fixed spots
+function spawnBubble(b, fresh, src) {
+  const a = Math.random() * Math.PI * 2, l = 0.15 + Math.random() * 0.85;
+  b.lx = src ? src.lx + (Math.random() - 0.5) * 0.02 : Math.cos(a) * l; // lateral offset from straight up, in R
+  b.ly = src ? src.ly + (Math.random() - 0.5) * 0.02 : Math.sin(a) * l;
+  b.D = fresh ? 1 + Math.random() * 1.5 : 1;            // distance from the viewer; grows as it rises
+  b.r = src ? 2 + Math.random() * 3.5 : 5 + Math.random() ** 2 * 16; // size up close, px
+  b.v = 0.18 + b.r * 0.025 + Math.random() * 0.08;      // bigger bubbles rise faster
+  b.wob = 0.004 + b.r * 0.0015;                         // bigger bubbles zig-zag and wobble more
+  b.wf = 4 + Math.random() * 3;
+  b.ph = Math.random() * 6.3;
+  b.stream = !!src;
+  return b;
+}
+
+function makeUnder() {
+  const sim = makeWater();
+  return {
+    sim, last: 0, nextDrop: null,
+    rays: Array.from({ length: UNDER_RAYS }, (_, i) => ({
+      a: i / UNDER_RAYS * Math.PI * 2 + Math.random() * 0.2, w: 0.02 + Math.random() * 0.05,
+      f: 0.2 + Math.random() * 0.5, ph: Math.random() * 6.3,
+    })),
+    bubbles: Array.from({ length: UNDER_BUBBLES }, () => spawnBubble({}, true)),
+    streams: Array.from({ length: 3 }, () => { const a = Math.random() * 6.3, l = 0.3 + Math.random() * 0.6;
+      return { lx: Math.cos(a) * l, ly: Math.sin(a) * l, next: 0 }; }),
+    sprite: makeBubbleSprite(),
+  };
+}
+
+function drawUnderwater(s, c0, R, e) {
+  const dpr = devicePixelRatio, N = WATER_N;
+  if (!under) under = makeUnder();
+  const U = under, W = U.sim, glowK = 0.8 + 0.3 * e;
+  const dt = Math.min(0.05, Math.max(0, s - U.last));
+  U.last = s;
+  const x0 = c0 - R * WATER_OVER, cell = R * 2 * WATER_OVER / N;
+  const toGrid = (px, py) => [(px - x0) / cell, (py - x0) / cell];
+  const sx = c0 + R * 0.12, sy = c0 - R * 0.1;           // sun, slightly off straight-up
+
+  // Drops landing on the surface above every 2-6s (first ~1.5s in); reschedule if we were away
+  if (U.nextDrop === null || s - U.nextDrop > 1) U.nextDrop = s + 1 + Math.random();
+  if (s >= U.nextDrop) {
+    const a = Math.random() * Math.PI * 2, d = Math.sqrt(Math.random()) * R * 0.6;
+    const [gx, gy] = toGrid(c0 + Math.cos(a) * d, c0 + Math.sin(a) * d), amp = 70 + Math.random() * 60;
+    waterPoke(W, gx, gy, 3, amp);
+    W.bobs.push({ gx, gy, amp, t: 0 });
+    U.nextDrop = s + 2 + Math.random() * 4;
+  }
+  waterAdvance(W, dt, toGrid, c0);
+
+  // Deep water: indigo at the edges, brightening towards the window overhead
+  const bg = ctx.createRadialGradient(sx, sy, 0, c0, c0, R);
+  bg.addColorStop(0, '#4a6cc4');
+  bg.addColorStop(0.45, '#1e2a6a');
+  bg.addColorStop(1, '#05030f');
+  ctx.fillStyle = bg;
+  ctx.fillRect(0, 0, size, size);
+
+  // Surface from below: brightness = Snell's window falloff x (base + caustics from slopes)
+  const h = W.cur, d = W.img.data, rw = N * 0.3;          // window radius, in cells
+  const scx = (sx - x0) / cell, scy = (sy - x0) / cell;
+  // gentle swell: two pairs of crossing sine waves; each term depends on x, y, x+y or x-y
+  // alone, so precompute them per frame instead of per cell
+  const swX = new Float32Array(N), swY = new Float32Array(N), swP = new Float32Array(2 * N), swM = new Float32Array(2 * N);
+  for (let k = 0; k < N; k++) { swX[k] = 6 * Math.cos(k * 0.21 + s * 1.3); swY[k] = 6 * Math.cos(k * 0.19 - s * 1.1); }
+  for (let k = 0; k < 2 * N; k++) { swP[k] = 4 * Math.cos(k * 0.13 - s * 0.9); swM[k] = 4 * Math.cos((k - N) * 0.15 + s * 0.7); }
+  for (let y = 1; y < N - 1; y++) for (let x = 1; x < N - 1; x++) {
+    const i = y * N + x, o = i * 4;
+    const r = Math.hypot(x - scx, y - scy) / rw;
+    const win = r < 1 ? 1 - r * r * 0.6 : 0.4 * Math.exp(-(r - 1) * 3); // bright window, dim beyond
+    const dx = h[i + 1] - h[i - 1] + swX[x] + swP[x + y];   // simulated ripples + swell
+    const dy = h[i + N] - h[i - N] + swY[y] + swM[x - y + N];
+    const caustic = Math.min(2.5, Math.abs(dx + dy) * 0.04 + Math.abs(dx - dy) * 0.02) ** 2; // light focused by slopes
+    const b = win * (0.25 + caustic) * glowK;
+    d[o] = 150 * b; d[o + 1] = 175 * b; d[o + 2] = 255 * b; d[o + 3] = 255;
+  }
+  W.cx.putImageData(W.img, 0, 0);
+  ctx.save();
+  ctx.globalCompositeOperation = 'lighter';
+  ctx.imageSmoothingEnabled = true;
+  ctx.imageSmoothingQuality = 'high';
+  ctx.drawImage(W.cv, x0, x0, R * 2 * WATER_OVER, R * 2 * WATER_OVER);
+
+  // Sun: a large, diffuse glow rather than a point
+  const sun = ctx.createRadialGradient(sx, sy, 0, sx, sy, R * 0.65);
+  sun.addColorStop(0, `rgba(215,228,255,${0.22 * glowK})`);
+  sun.addColorStop(0.4, `rgba(170,190,255,${0.14 * glowK})`);   // flat, wide plateau
+  sun.addColorStop(0.7, `rgba(150,170,255,${0.05 * glowK})`);
+  sun.addColorStop(1, 'rgba(140,160,255,0)');
+  ctx.fillStyle = sun;
+  ctx.fillRect(0, 0, size, size);
+
+  // God rays: shafts fanning out from the edge of that glow (not a single point), fading in
+  // away from the centre so they don't pinch into a bright spike; each sways and pulses
+  const rs = R * 0.18;                                    // rays start on a ring this far out
+  const rg = ctx.createRadialGradient(sx, sy, 0, sx, sy, R * 1.2);
+  rg.addColorStop(0, 'rgba(200,215,255,0)');
+  rg.addColorStop(0.15, 'rgba(200,215,255,0.2)');
+  rg.addColorStop(0.45, 'rgba(140,160,255,0.08)');
+  rg.addColorStop(1, 'rgba(120,130,255,0)');
+  ctx.fillStyle = rg;
+  for (const ray of U.rays) {
+    const a = ray.a + 0.08 * Math.sin(s * ray.f + ray.ph), w = ray.w * (0.7 + 0.3 * Math.sin(s * ray.f * 1.7 + ray.ph));
+    // feathered: three nested shafts, each a third as bright, so the edges fade out softly
+    ctx.globalAlpha = (0.25 + 0.75 * (0.5 + 0.5 * Math.sin(s * ray.f * 1.3 + ray.ph * 2)) ** 2) * glowK / 3;
+    for (const k of [1, 0.66, 0.33]) {
+      const wi = w * k * 2.5, wo = w * k;                 // wide where they leave the glow
+      ctx.beginPath();
+      ctx.moveTo(sx + Math.cos(a - wi) * rs, sy + Math.sin(a - wi) * rs);
+      ctx.lineTo(sx + Math.cos(a - wo) * R * 1.5, sy + Math.sin(a - wo) * R * 1.5);
+      ctx.lineTo(sx + Math.cos(a + wo) * R * 1.5, sy + Math.sin(a + wo) * R * 1.5);
+      ctx.lineTo(sx + Math.cos(a + wi) * rs, sy + Math.sin(a + wi) * rs);
+      ctx.closePath();
+      ctx.fill();
+    }
+  }
+
+
+  // Bubbles: rising away from you towards the surface, so they shrink and drift in towards
+  // the point straight overhead (screen offset and size both scale with 1/distance)
+  for (const st of U.streams) {                           // chains of small bubbles every 0.12-0.3s
+    if (s >= st.next && U.bubbles.length < UNDER_BUBBLES + 90) { U.bubbles.push(spawnBubble({}, false, st)); st.next = s + 0.12 + Math.random() * 0.18; }
+  }
+  U.bubbles = U.bubbles.filter(b => !(b.stream && b.D > 6));
+  U.bubbles.sort((a, b) => b.D - a.D);                    // far first, so near bubbles overlap them
+  for (const b of U.bubbles) {
+    b.D += b.v * dt;
+    if (b.D > 6 && !b.stream) spawnBubble(b, false);
+    // spiralling zig-zag path; bigger bubbles also squash and stretch as they wobble
+    const wx = Math.sin(s * b.wf + b.ph) * b.wob, wy = Math.cos(s * b.wf * 0.8 + b.ph) * b.wob;
+    const x = c0 + (b.lx + wx) * R / b.D, y = c0 + (b.ly + wy) * R / b.D, r = b.r * dpr / b.D;
+    const squash = 1 + Math.min(0.18, b.r * 0.012) * Math.sin(s * b.wf * 1.7 + b.ph);
+    ctx.globalAlpha = Math.min(1, (6 - b.D) / 1.5) * 0.9;   // fade before reaching the surface
+    ctx.setTransform(1, 0, 0, 1, x, y);
+    ctx.rotate(Math.atan2(sy - y, sx - x));                // lit side faces the sun
+    ctx.scale(squash, 1 / squash);
+    ctx.drawImage(U.sprite, -r, -r, r * 2, r * 2);
+  }
+  ctx.restore();
+  edgeVignette(c0, R, e, '3,3,14');
+}
+
 // Centre effect: ethereal sky plus drifting, linked, twinkling stars
 function drawStars(s, c0, R) {
   drawEtherealSky(s, c0, R);
@@ -1687,6 +2018,8 @@ const EFFECTS = {
   fire: { draw: drawFire, flare: impactFlare, label: 'Violet and blue spirit flames with rising embers' },
   grass: { draw: drawGrass, flare: impactFlare, label: 'A moonlit grass field swaying in gusts of wind under a starry sky' },
   ice: { draw: drawIce, flare: impactFlare, label: 'Frost slowly creeping over the circle, then melting away' },
+  dunes: { draw: drawDunes, flare: impactFlare, label: 'Moonlit sand dunes under a starry sky, with sand blowing off the crests' },
+  underwater: { draw: drawUnderwater, flare: impactFlare, label: 'Looking up from underwater: rippling light, god rays and rising bubbles' },
   aurora: { draw: (s, c0, R, e) => drawPlasma(s, c0, R, e, AURORA_LUT), flare: impactFlare, label: 'A circle filled with swirling green and blue aurora' },
 };
 
