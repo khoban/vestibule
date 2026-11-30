@@ -33,6 +33,7 @@
   <option value="starfield">Star field</option>
   <option value="rain">Rain</option>
   <option value="water">Water</option>
+  <option value="blossom">Blossom</option>
 </select>
 <canvas id="c" role="img" aria-label="A circle filled with twinkling stars"></canvas>
 <script>
@@ -288,7 +289,9 @@ function drawStarfield(s, c0, R, e) {
 
 // Centre effect: rain. Three depth layers of streaks over a dark stormy sky with drifting
 // mist. Occasional wind flurries lean the rain over and swirl it; near drops splash on the rim.
-let rain = null, rainLast = 0, gust = null, gustAt = null, fogX = 0, splashes = [];
+let rain = null, rainLast = 0, fogX = 0, splashes = [];
+// flurries: first 6-16s in, then 8-20s after each ends, lasting 2-4.5s
+const rainGusts = { first: [6, 16], gap: [8, 20], dur: [2, 4.5], amp: [0.6, 1.3], at: null, cur: null };
 const RAIN_LAYERS = [ // n drops, fall speed (u/s), streak length (s of travel), line width, alpha
   { n: 160, v: 0.42, len: 0.06, w: 0.6, a: 0.22 }, // far
   { n: 120, v: 0.68, len: 0.06, w: 0.9, a: 0.38 }, // mid
@@ -305,15 +308,21 @@ function spawnDrop(d, c0, R, anywhere) {
   return d;
 }
 
-// Wind as a lean (horizontal speed per unit of fall speed): a gentle base sway plus the
-// current flurry, which swells and dies away (sin^2). g = flurry strength 0..1.
-function rainWind(s) {
-  const base = 0.12 + 0.06 * Math.sin(s * 0.13);
-  if (!gust) return { wind: base, g: 0 };
-  const t = (s - gust.t0) / gust.dur;
-  if (t >= 1) { gust = null; return { wind: base, g: 0 }; }
+// Occasional wind gusts, shared by effects. G holds the timing ranges ([min, max] seconds,
+// amp in the effect's own units) plus state. Each gust blows left or right, swelling and dying
+// away (sin²). Returns { push: signed strength now, g: 0..1 envelope }.
+function gustTick(G, s) {
+  const rnd = ([a, b]) => a + Math.random() * (b - a);
+  if (G.at === null || (!G.cur && s - G.at > 1)) G.at = s + rnd(G.first); // first one, or we were away
+  if (!G.cur && s >= G.at) {
+    G.cur = { t0: s, dur: rnd(G.dur), dir: Math.random() < 0.5 ? -1 : 1, amp: rnd(G.amp) };
+    G.at = s + G.cur.dur + rnd(G.gap);
+  }
+  if (!G.cur) return { push: 0, g: 0 };
+  const t = (s - G.cur.t0) / G.cur.dur;
+  if (t >= 1) { G.cur = null; return { push: 0, g: 0 }; }
   const g = Math.sin(Math.PI * t) ** 2;
-  return { wind: base + gust.dir * gust.amp * g, g };
+  return { push: G.cur.dir * G.cur.amp * g, g };
 }
 
 function drawRain(s, c0, R, e) {
@@ -321,13 +330,9 @@ function drawRain(s, c0, R, e) {
   if (!rain) rain = RAIN_LAYERS.map(L => Array.from({ length: L.n }, () => spawnDrop({}, c0, R, true)));
   const dt = Math.min(0.05, Math.max(0, s - rainLast)); // clamp so a hidden tab doesn't jump
   rainLast = s;
-  // flurries: first 6-16s in, then every 8-20s after the last ends; reschedule if we were away
-  if (gustAt === null || s - gustAt > 1) gustAt = s + 6 + Math.random() * 10;
-  if (!gust && s >= gustAt) {
-    gust = { t0: s, dur: 2 + Math.random() * 2.5, dir: Math.random() < 0.5 ? -1 : 1, amp: 0.6 + Math.random() * 0.7 };
-    gustAt = s + gust.dur + 8 + Math.random() * 12;
-  }
-  const { wind, g } = rainWind(s);
+  // wind as a lean (horizontal speed per unit of fall speed): gentle base sway + flurry
+  const { push, g } = gustTick(rainGusts, s);
+  const wind = 0.12 + 0.06 * Math.sin(s * 0.13) + push;
 
   // Stormy night sky
   const bg = ctx.createRadialGradient(c0, c0 - R * 0.3, 0, c0, c0, R);
@@ -578,8 +583,8 @@ function drawWater(s, c0, R, e) {
   ctx.restore();
 }
 
-// Centre effect: blue/purple gradient with drifting nebula clouds, plus drifting, linked, twinkling stars
-function drawStars(s, c0, R) {
+// The ethereal sky: blue/purple gradient with slow drifting nebula clouds (stars, blossom)
+function drawEtherealSky(s, c0, R) {
   const g = ctx.createRadialGradient(c0, c0, 0, c0, c0, R);
   g.addColorStop(0, '#1a2a5e');    // blue centre
   g.addColorStop(0.55, '#1c1240'); // dark purple
@@ -601,6 +606,92 @@ function drawStars(s, c0, R) {
     ctx.fillStyle = ng;
     ctx.fillRect(0, 0, size, size);
   }
+}
+
+// Centre effect: falling cherry blossom over the ethereal sky. Petals in the page's blue/violet/
+// magenta palette rather than real pink; glowing sprites drawn once per colour, then each petal
+// falls, sways, spins and tumbles (squashed on one axis to fake turning in 3D).
+const BLOSSOM_N = 90;
+const BLOSSOM_COLOURS = ['200,170,255', '150,170,255', '170,220,255', '230,150,235', '160,110,230']; // lavender, periwinkle, ice blue, orchid, violet
+let blossom = null, blossomSprites = null, blossomLast = 0;
+// gusts: first 8-15s in, then 12-25s after each ends; amp = extra sideways speed in u/s
+const blossomGusts = { first: [8, 15], gap: [12, 25], dur: [2.5, 4.5], amp: [0.25, 0.45], at: null, cur: null };
+
+function makePetalSprite(col) {
+  const cv = document.createElement('canvas');
+  cv.width = cv.height = 64;
+  const c = cv.getContext('2d');
+  c.beginPath();                       // sakura petal: rounded, with a notch at the tip
+  c.moveTo(32, 54);
+  c.bezierCurveTo(12, 44, 10, 18, 26, 10);
+  c.lineTo(32, 17);
+  c.lineTo(38, 10);
+  c.bezierCurveTo(54, 18, 52, 44, 32, 54);
+  c.closePath();
+  const g = c.createRadialGradient(32, 46, 2, 32, 30, 26); // pale heart near the base
+  g.addColorStop(0, 'rgba(255,255,255,0.95)');
+  g.addColorStop(0.4, `rgba(${col},0.9)`);
+  g.addColorStop(1, `rgba(${col},0.55)`);
+  c.shadowColor = `rgba(${col},0.9)`;
+  c.shadowBlur = 8;                    // soft halo
+  c.fillStyle = g;
+  c.fill();
+  return cv;
+}
+
+function spawnPetal(p, c0, R, anywhere) {
+  p.z = 0.45 + Math.random() * 0.75;                // depth: small/faint/slow far .. big/bright/fast near
+  p.x = c0 + (Math.random() * 2 - 1) * R * 1.3;
+  p.y = anywhere ? c0 + (Math.random() * 2 - 1) * R : c0 - R - 30 * devicePixelRatio;
+  p.sway = 0.02 + Math.random() * 0.04;             // side-to-side swing, in u
+  p.swayF = 0.4 + Math.random() * 0.6;
+  p.ph = Math.random() * 6.3;
+  p.rot = Math.random() * 6.3;
+  p.spin = (Math.random() - 0.5) * 1.6;              // rad/s
+  p.flipF = 0.6 + Math.random() * 1.4;               // tumble speed
+  p.flip = Math.random() * 6.3;                      // tumble angle
+  p.col = Math.random() * BLOSSOM_COLOURS.length | 0;
+  return p;
+}
+
+function drawBlossom(s, c0, R, e) {
+  const dpr = devicePixelRatio;
+  if (!blossomSprites) blossomSprites = BLOSSOM_COLOURS.map(makePetalSprite);
+  if (!blossom) blossom = Array.from({ length: BLOSSOM_N }, () => spawnPetal({}, c0, R, true));
+  const dt = Math.min(0.05, Math.max(0, s - blossomLast)); // clamp so a hidden tab doesn't jump
+  blossomLast = s;
+
+  drawEtherealSky(s, c0, R);
+  edgeVignette(c0, R, e, '5,3,12');
+
+  const { push, g } = gustTick(blossomGusts, s);
+  const breeze = 0.04 + 0.05 * Math.sin(s * 0.11) + 0.03 * Math.sin(s * 0.37) + push; // slow drift + gust, u/s
+  blossom.sort((a, b) => a.z - b.z);                   // far petals first
+  ctx.save();
+  ctx.globalCompositeOperation = 'lighter';            // overlaps glow, keeps it ethereal
+  for (const p of blossom) {
+    // in a gust: each petal swirls on its own, some get lifted, and all spin and tumble faster
+    const swirl = Math.sin(s * 3 + p.ph);
+    p.y += (0.07 * p.z - 0.06 * g * (0.4 + 0.6 * swirl)) * u * dt; // gentle fall, nearer = faster
+    p.x += (breeze * p.z + 0.08 * g * Math.cos(s * 2.3 + p.ph)) * u * dt;
+    p.rot += p.spin * (1 + 3 * g) * dt;
+    p.flip += p.flipF * (1 + 2 * g) * dt;
+    if (p.y > c0 + R + 30 * dpr) { spawnPetal(p, c0, R, false); continue; }
+    if (p.x > c0 + R * 1.3) p.x -= R * 2.6; else if (p.x < c0 - R * 1.3) p.x += R * 2.6;
+    const x = p.x + Math.sin(s * p.swayF + p.ph) * p.sway * u;
+    const sz = (9 + 12 * p.z) * dpr;
+    ctx.globalAlpha = (0.25 + 0.55 * p.z) * (0.8 + 0.3 * e);  // far petals hazier; all glow with the breath
+    ctx.setTransform(1, 0, 0, 1, x, p.y);
+    ctx.rotate(p.rot);
+    ctx.scale(Math.cos(p.flip), 1);                    // tumble: narrows to edge-on and flips over
+    ctx.drawImage(blossomSprites[p.col], -sz / 2, -sz / 2, sz, sz);
+  }
+  ctx.restore();
+}
+
+// Centre effect: ethereal sky plus drifting, linked, twinkling stars
+function drawStars(s, c0, R) {
+  drawEtherealSky(s, c0, R);
 
   const pts = stars.map(st => {
     // 8s breath: 1 = out at home position, 0.08 = pulled near centre
@@ -1022,6 +1113,7 @@ const EFFECTS = {
   starfield: { draw: drawStarfield, flare: impactFlare, label: 'Stars flying towards the viewer through a nebula' },
   rain: { draw: drawRain, flare: impactFlare, label: 'Rain falling across a stormy night sky, with occasional gusts of wind' },
   water: { draw: drawWater, flare: impactFlare, label: 'A dark pond surface; things occasionally drop in and send out ripples' },
+  blossom: { draw: drawBlossom, flare: impactFlare, label: 'Glowing blossom petals drifting down through a violet sky' },
   aurora: { draw: (s, c0, R, e) => drawPlasma(s, c0, R, e, AURORA_LUT), flare: impactFlare, label: 'A circle filled with swirling green and blue aurora' },
 };
 
