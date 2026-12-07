@@ -48,6 +48,7 @@
     <option value="grass">Grass</option>
     <option value="dunes">Dunes</option>
     <option value="drops">Water drop</option>
+    <option value="rainpool">Rain on water</option>
   </optgroup>
 </select>
 <canvas id="c" role="img" aria-label="A circle filled with twinkling stars"></canvas>
@@ -1190,21 +1191,23 @@ function makeDrops() {
       ph: Math.random() * 6.3, f: 0.3 + Math.random() * 0.6, v: (Math.random() - 0.5) * 0.02 })) };
 }
 
-function makeSplash(x, y, depth, s, R, big) {
-  const sc = (0.7 + 1.3 * depth) * (big ? 1.7 : 1), sq = 0.16 + 0.3 * depth;   // nearer: bigger, and ellipses rounder
-  const nc = big ? 26 : 16, crown = Array.from({ length: nc }, (_, i) => ({ a: i / nc * Math.PI * 2 + Math.random() * 0.3,
-    vo: (0.1 + Math.random() * 0.07) * R * sc, vu: (0.3 + Math.random() * 0.2) * R * sc }));
-  const jetH = (0.22 + Math.random() * 0.1) * R * sc;
+// kind: 'big', 'tiny' (raindrops: fast, a spray of droplets and two rings, no jet) or anything else for a normal drop
+function makeSplash(x, y, depth, s, R, kind) {
+  const big = kind === 'big', tiny = kind === 'tiny';
+  const sc = (0.7 + 1.3 * depth) * (big ? 1.7 : tiny ? 0.28 : 1), sq = 0.16 + 0.3 * depth; // nearer: bigger, ellipses rounder
+  const nc = big ? 26 : tiny ? 8 : 16, crown = Array.from({ length: nc }, (_, i) => ({ a: i / nc * Math.PI * 2 + Math.random() * 0.3,
+    vo: (0.1 + Math.random() * 0.07) * R * sc * (tiny ? 1.8 : 1), vu: (0.3 + Math.random() * 0.2) * R * sc * (tiny ? 1.4 : 1) }));
+  const jetH = (0.22 + Math.random() * 0.1) * R * sc * (tiny ? 0.35 : 1);
   // the bead leaves the jet's tip at its peak (t = 1.0) and falls back into the pool
   const bv = 0.12 * R * sc, bg = 0.9 * R * sc, bland = 1 + (bv + Math.sqrt(bv * bv + 2 * bg * jetH)) / bg;
-  const rings = big ? [[0, 1, 0.22], [0.15, 0.9, 0.2], [0.3, 0.8, 0.19], [0.45, 0.6, 0.17], [1.7, 0.8, 0.16], [1.9, 0.6, 0.14], [2.1, 0.4, 0.13], [bland, 0.6, 0.12]] : [[0, 1, 0.22], [0.18, 0.8, 0.2], [0.36, 0.6, 0.18], [1.7, 0.7, 0.16], [1.9, 0.5, 0.14], [bland, 0.5, 0.12]]; // start, strength, speed
-  return { x, y, t0: s, sc, sq, crown, jetH, bv, bg, bland, rings };
+  const rings = tiny ? [[0, 1, 0.3], [0.15, 0.6, 0.24]] : big ? [[0, 1, 0.22], [0.15, 0.9, 0.2], [0.3, 0.8, 0.19], [0.45, 0.6, 0.17], [1.7, 0.8, 0.16], [1.9, 0.6, 0.14], [2.1, 0.4, 0.13], [bland, 0.6, 0.12]] : [[0, 1, 0.22], [0.18, 0.8, 0.2], [0.36, 0.6, 0.18], [1.7, 0.7, 0.16], [1.9, 0.5, 0.14], [bland, 0.5, 0.12]]; // start, strength, speed
+  return { x, y, t0: s, sc, sq, crown, jetH, bv, bg, bland, rings, tiny, speed: tiny ? 1 : DROP_SLOW, life: tiny ? 1.4 : 2.6 };
 }
 
-function drawDrops(s, c0, R, e) {
-  const dpr = devicePixelRatio;
-  if (!drops) drops = makeDrops();
-  const D = drops, glowK = 0.8 + 0.3 * e;
+// The pool scene shared by the drop effects: sky, glowing pool, drifting surface glints.
+// Leaves ctx saved in 'lighter' mode for the caller to draw onto, and restored by endPool.
+function drawPool(D, s, c0, R, e) {
+  const dpr = devicePixelRatio, glowK = 0.8 + 0.3 * e;
   drawEtherealSky(s, c0, R);
 
   // The pool: lit near the horizon by the glowing sky, deepening towards you
@@ -1231,6 +1234,91 @@ function drawDrops(s, c0, R, e) {
     ctx.beginPath(); ctx.moveTo(x - w, y); ctx.quadraticCurveTo(x, y - R * 0.006 * (0.3 + g.t), x + w, y); ctx.stroke();
   }
 
+}
+
+// Draw the splashes and drop the finished ones. Raindrop ('tiny') ones skip the costly bits.
+function drawSplashes(D, s, R, e) {
+  const dpr = devicePixelRatio, glowK = 0.8 + 0.3 * e;
+  D.splashes = D.splashes.filter(sp => {
+    const t = (s - sp.t0) * sp.speed, { x, y, sc, sq } = sp;
+    let alive = false;
+    // rings: a bright crest with a dark trough just inside it, spreading and fading
+    for (const [st, amp, v] of sp.rings) {
+      const a = t - st, life = sp.life;
+      if (a < 0) { alive = true; continue; }
+      if (a > life) continue;
+      alive = true;
+      const r = (0.02 + v * a) * R * sc, k = amp * (1 - a / life) ** 1.5;
+      if (!sp.tiny) {
+        ctx.globalCompositeOperation = 'source-over';
+        ctx.globalAlpha = k * 0.6;
+        ctx.strokeStyle = 'rgb(5,7,22)';
+        ctx.lineWidth = 2.5 * dpr * sc;
+        ctx.beginPath(); ctx.ellipse(x, y + r * sq * 0.06, r * 0.93, r * sq * 0.93, 0, 0, Math.PI * 2); ctx.stroke();
+        ctx.globalCompositeOperation = 'lighter';
+      }
+      ctx.globalAlpha = k * glowK;
+      ctx.strokeStyle = 'rgb(160,185,255)';
+      ctx.lineWidth = Math.max(0.8 * dpr, 1.3 * dpr * sc);
+      ctx.beginPath(); ctx.ellipse(x, y, r, r * sq, 0, 0, Math.PI * 2); ctx.stroke();
+    }
+    ctx.globalCompositeOperation = 'lighter';
+    // crown: droplets thrown up and out round the rim, joined to it by thin sheets of water
+    const gc = 1.2 * R * sc;
+    for (const c of sp.crown) {
+      const h = c.vu * t - gc * t * t / 2;
+      if (h < 0 && t > 0.05) continue;
+      alive = true;
+      const ox = Math.cos(c.a) * c.vo * t, oy = Math.sin(c.a) * c.vo * t * sq;
+      const px = x + ox, py = y + oy - Math.max(0, h), fade = Math.min(1, h / (0.05 * R * sc) + 0.2);
+      if (!sp.tiny) {                                     // raindrops throw loose droplets, no sheet
+        ctx.globalAlpha = 0.35 * fade * glowK;
+        ctx.strokeStyle = 'rgb(150,180,255)';
+        ctx.lineWidth = 1.5 * dpr * sc;
+        ctx.beginPath(); ctx.moveTo(x + ox * 0.8, y + oy * 0.8); ctx.lineTo(px, py); ctx.stroke();
+      }
+      const r = Math.max(0.7 * dpr, 1.6 * dpr * sc);
+      ctx.globalAlpha = 0.9 * fade;
+      if (!sp.tiny) ctx.drawImage(glow, px - r * 4, py - r * 4, r * 8, r * 8);
+      ctx.fillStyle = 'rgb(220,232,255)';
+      ctx.beginPath(); ctx.arc(px, py, r, 0, Math.PI * 2); ctx.fill();
+    }
+    // the jet: a column rising slowly from the centre, peaking at t = 1.0, then sinking back
+    const tau = (t - 0.3) / 1.4;
+    if (!sp.tiny && tau > 0 && tau < 1) {
+      alive = true;
+      const hj = sp.jetH * Math.sin(Math.PI * tau) ** 0.8 * (tau < 0.5 ? 1 : 0.85), wb = 0.04 * R * sc, wt = 0.013 * R * sc;
+      const jg = ctx.createLinearGradient(0, y, 0, y - hj);
+      jg.addColorStop(0, 'rgba(110,145,255,0.35)'); jg.addColorStop(1, `rgba(215,228,255,${(sp.tiny ? 0.55 : 0.85) * glowK})`);
+      ctx.globalAlpha = 1;
+      ctx.fillStyle = jg;
+      ctx.beginPath();
+      ctx.moveTo(x - wb, y);
+      ctx.quadraticCurveTo(x - wt, y - hj * 0.4, x - wt, y - hj);
+      ctx.arc(x, y - hj, wt, Math.PI, 0);
+      ctx.quadraticCurveTo(x + wt, y - hj * 0.4, x + wb, y);
+      ctx.closePath(); ctx.fill();
+      if (tau < 0.5) { const r = wt * 2.2; ctx.drawImage(glow, x - r * 3, y - hj - r * 3, r * 6, r * 6); }
+    }
+    // the bead pinched off the top of the jet: up a little, then back down into the pool
+    const bt = t - 1.0;
+    if (!sp.tiny && bt > 0 && t < sp.bland) {
+      alive = true;
+      const h = sp.jetH + sp.bv * bt - sp.bg * bt * bt / 2, r = 2.4 * dpr * sc;
+      ctx.globalAlpha = 0.95;
+      ctx.drawImage(glow, x - r * 4, y - h - r * 4, r * 8, r * 8);
+      ctx.fillStyle = 'rgb(230,238,255)';
+      ctx.beginPath(); ctx.arc(x, y - h, r, 0, Math.PI * 2); ctx.fill();
+    }
+    return alive;
+  });
+}
+
+function drawDrops(s, c0, R, e) {
+  const dpr = devicePixelRatio;
+  if (!drops) drops = makeDrops();
+  const D = drops;
+  drawPool(D, s, c0, R, e);
   // New drop: lands somewhere on the pool inside the circle
   if (s >= D.next) {
     const depth = 0.15 + Math.random() * 0.6, y = c0 + R * depth;
@@ -1241,7 +1329,7 @@ function drawDrops(s, c0, R, e) {
   // Falling drops: accelerate from the top, stretching with speed
   D.falling = D.falling.filter(f => {
     const p = (s - f.t0) / DROP_FALL;
-    if (p >= 1) { D.splashes.push(makeSplash(f.x, f.y, f.depth, s, R, f.big)); return false; }
+    if (p >= 1) { D.splashes.push(makeSplash(f.x, f.y, f.depth, s, R, f.big && 'big')); return false; }
     const y0 = c0 - R * 1.02, y = y0 + (f.y - y0) * p * p, sc = (0.7 + 1.3 * f.depth) * (f.big ? 1.8 : 1);
     const r = 2.2 * sc * dpr, len = r * (1 + 4 * p);
     ctx.globalAlpha = 0.9;
@@ -1258,76 +1346,49 @@ function drawDrops(s, c0, R, e) {
     return true;
   });
 
-  // Splashes, in slow motion
-  D.splashes = D.splashes.filter(sp => {
-    const t = (s - sp.t0) * DROP_SLOW, { x, y, sc, sq } = sp;
-    let alive = false;
-    // rings: a bright crest with a dark trough just inside it, spreading and fading
-    for (const [st, amp, v] of sp.rings) {
-      const a = t - st, life = 2.6;
-      if (a < 0) { alive = true; continue; }
-      if (a > life) continue;
-      alive = true;
-      const r = (0.02 + v * a) * R * sc, k = amp * (1 - a / life) ** 1.5;
-      ctx.globalCompositeOperation = 'source-over';
-      ctx.globalAlpha = k * 0.6;
-      ctx.strokeStyle = 'rgb(5,7,22)';
-      ctx.lineWidth = 2.5 * dpr * sc;
-      ctx.beginPath(); ctx.ellipse(x, y + r * sq * 0.06, r * 0.93, r * sq * 0.93, 0, 0, Math.PI * 2); ctx.stroke();
-      ctx.globalCompositeOperation = 'lighter';
-      ctx.globalAlpha = k * glowK;
-      ctx.strokeStyle = 'rgb(160,185,255)';
-      ctx.lineWidth = 1.3 * dpr * sc;
-      ctx.beginPath(); ctx.ellipse(x, y, r, r * sq, 0, 0, Math.PI * 2); ctx.stroke();
+  drawSplashes(D, s, R, e);
+  ctx.restore();
+  edgeVignette(c0, R, e, '4,4,14');
+}
+
+// Centre effect: rain on the pool. The drop scene's layout, with steady rain leaning in the wind
+// (and the odd gust); every raindrop lands somewhere on the pool with a tiny quick splash.
+const RAINPOOL_N = 45;
+const rainPoolGusts = { first: [6, 14], gap: [10, 20], dur: [2, 4], amp: [0.25, 0.5], at: null, cur: null };
+let rainPool = null;
+
+function spawnRainDrop(d, c0, R, anywhere) {
+  d.depth = 0.03 + Math.random() * 0.85;                 // where on the pool it will land: 0 horizon .. 1 bottom
+  d.ty = c0 + R * d.depth;
+  d.x = c0 + (Math.random() * 2 - 1) * R * 1.1;
+  d.y = anywhere ? c0 - R + Math.random() * (d.ty - c0 + R) : c0 - R - Math.random() * R * 0.4;
+  d.v = (1.2 + 0.9 * d.depth) * R;                       // nearer drops fall faster across the screen
+  return d;
+}
+
+function drawRainPool(s, c0, R, e) {
+  const dpr = devicePixelRatio;
+  if (!rainPool) { rainPool = makeDrops(); rainPool.rain = Array.from({ length: RAINPOOL_N }, () => spawnRainDrop({}, c0, R, true)); rainPool.last = s; }
+  const D = rainPool, dt = Math.min(0.05, Math.max(0, s - D.last)); // clamp so a hidden tab doesn't jump
+  D.last = s;
+  drawPool(D, s, c0, R, e);
+  const { push } = gustTick(rainPoolGusts, s);
+  const lean = 0.08 + 0.05 * Math.sin(s * 0.13) + push;  // sideways per unit of fall
+  ctx.strokeStyle = 'rgb(170,190,255)';
+  ctx.lineCap = 'round';
+  for (const d of D.rain) {
+    d.y += d.v * dt; d.x += lean * d.v * dt;
+    if (d.y >= d.ty) {
+      if (Math.hypot(d.x - c0, d.ty - c0) < R * 0.98) D.splashes.push(makeSplash(d.x, d.ty, d.depth, s, R, 'tiny'));
+      spawnRainDrop(d, c0, R, false);
+      continue;
     }
-    ctx.globalCompositeOperation = 'lighter';
-    // crown: droplets thrown up and out round the rim, joined to it by thin sheets of water
-    const gc = 1.2 * R * sc;
-    for (const c of sp.crown) {
-      const h = c.vu * t - gc * t * t / 2;
-      if (h < 0 && t > 0.05) continue;
-      alive = true;
-      const ox = Math.cos(c.a) * c.vo * t, oy = Math.sin(c.a) * c.vo * t * sq;
-      const px = x + ox, py = y + oy - Math.max(0, h), fade = Math.min(1, h / (0.05 * R * sc) + 0.2);
-      ctx.globalAlpha = 0.35 * fade * glowK;
-      ctx.strokeStyle = 'rgb(150,180,255)';
-      ctx.lineWidth = 1.5 * dpr * sc;
-      ctx.beginPath(); ctx.moveTo(x + ox * 0.8, y + oy * 0.8); ctx.lineTo(px, py); ctx.stroke();
-      const r = 1.6 * dpr * sc;
-      ctx.globalAlpha = 0.9 * fade;
-      ctx.drawImage(glow, px - r * 4, py - r * 4, r * 8, r * 8);
-      ctx.fillStyle = 'rgb(220,232,255)';
-      ctx.beginPath(); ctx.arc(px, py, r, 0, Math.PI * 2); ctx.fill();
-    }
-    // the jet: a column rising slowly from the centre, peaking at t = 1.0, then sinking back
-    const tau = (t - 0.3) / 1.4;
-    if (tau > 0 && tau < 1) {
-      alive = true;
-      const hj = sp.jetH * Math.sin(Math.PI * tau) ** 0.8 * (tau < 0.5 ? 1 : 0.85), wb = 0.04 * R * sc, wt = 0.013 * R * sc;
-      const jg = ctx.createLinearGradient(0, y, 0, y - hj);
-      jg.addColorStop(0, 'rgba(110,145,255,0.35)'); jg.addColorStop(1, `rgba(215,228,255,${0.85 * glowK})`);
-      ctx.globalAlpha = 1;
-      ctx.fillStyle = jg;
-      ctx.beginPath();
-      ctx.moveTo(x - wb, y);
-      ctx.quadraticCurveTo(x - wt, y - hj * 0.4, x - wt, y - hj);
-      ctx.arc(x, y - hj, wt, Math.PI, 0);
-      ctx.quadraticCurveTo(x + wt, y - hj * 0.4, x + wb, y);
-      ctx.closePath(); ctx.fill();
-      if (tau < 0.5) { const r = wt * 2.2; ctx.drawImage(glow, x - r * 3, y - hj - r * 3, r * 6, r * 6); }
-    }
-    // the bead pinched off the top of the jet: up a little, then back down into the pool
-    const bt = t - 1.0;
-    if (bt > 0 && t < sp.bland) {
-      alive = true;
-      const h = sp.jetH + sp.bv * bt - sp.bg * bt * bt / 2, r = 2.4 * dpr * sc;
-      ctx.globalAlpha = 0.95;
-      ctx.drawImage(glow, x - r * 4, y - h - r * 4, r * 8, r * 8);
-      ctx.fillStyle = 'rgb(230,238,255)';
-      ctx.beginPath(); ctx.arc(x, y - h, r, 0, Math.PI * 2); ctx.fill();
-    }
-    return alive;
-  });
+    const len = (0.05 + 0.07 * d.depth) * R;
+    ctx.globalAlpha = 0.3 + 0.4 * d.depth;
+    ctx.lineWidth = (0.6 + 0.9 * d.depth) * dpr;
+    ctx.beginPath(); ctx.moveTo(d.x - lean * len, d.y - len); ctx.lineTo(d.x, d.y); ctx.stroke();
+  }
+  drawSplashes(D, s, R, e);
   ctx.restore();
   edgeVignette(c0, R, e, '4,4,14');
 }
@@ -2654,6 +2715,7 @@ const EFFECTS = {
   grass: { draw: drawGrass, flare: impactFlare, label: 'A moonlit grass field swaying in gusts of wind under a starry sky' },
   ice: { draw: drawIce, flare: impactFlare, label: 'Frost slowly creeping over the circle, then melting away' },
   dunes: { draw: drawDunes, flare: impactFlare, label: 'Moonlit sand dunes under a starry sky, with sand blowing off the crests' },
+  rainpool: { draw: drawRainPool, flare: impactFlare, label: 'Rain falling on a glowing pool, each drop a tiny splash' },
   drops: { draw: drawDrops, flare: impactFlare, label: 'Drops falling into a glowing pool, splashing up in slow motion' },
   rapids: { draw: drawRapids, flare: impactFlare, label: 'Moonlit river rapids foaming over boulders just under the surface' },
   zen: { draw: drawZen, flare: impactFlare, label: 'A moonlit zen garden being slowly raked into new patterns' },
