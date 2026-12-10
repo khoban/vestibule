@@ -74,6 +74,7 @@
     <option value="drops">Water drop</option>
     <option value="rainpool">Rain on water</option>
     <option value="bloom">Bloom trail</option>
+    <option value="strings">Light strings</option>
   </optgroup>
 </select>
 <footer id="about"><h1>Vestibule</h1> — a glowing portal of calm, animated scenes: rain on water, blossom and maple, fire, lava, ice, ocean, rapids, bokeh, star fields and more. Pick one at top left.</footer>
@@ -1695,6 +1696,148 @@ function drawBokeh(s, c0, R, e) {
   edgeVignette(c0, R, e, '5,3,12');
 }
 
+// Centre effect: light strings. You walk slowly forward through an endless room of hanging
+// strings of round lights, seen in perspective: near bulbs blur into big bokeh discs, far ones
+// fade into the haze, and a dark glossy floor reflects them. Strings in your path part as you
+// pass. Every so often the lights crossfade to a new colour pattern; random sparkles throughout.
+// A shooting star hitting the rim sends a white flash rippling out through the lights.
+const STRINGS_COLS = 9, STRINGS_ROWS = 12, STRINGS_BULBS = 8;
+const STRINGS_DEPTH = 12;     // depth of the room that's drawn; strings recycle beyond it
+const STRINGS_SPEED = 0.45;   // walking speed, units per second
+const STRINGS_PATTERNS = ['drift', 'chase', 'twinkle', 'wave', 'cascade'];
+let strings = null;
+
+function makeBulbSprite(col) {
+  const cv = document.createElement('canvas'), n = 64, h = 32;
+  cv.width = cv.height = n;
+  const c = cv.getContext('2d', { willReadFrequently: true }), g = c.createRadialGradient(h, h, 0, h, h, h);
+  g.addColorStop(0, 'rgba(255,255,255,1)');               // hot centre
+  g.addColorStop(0.12, `rgba(${col},1)`);
+  g.addColorStop(0.3, `rgba(${col},0.35)`);
+  g.addColorStop(1, `rgba(${col},0)`);
+  c.fillStyle = g; c.fillRect(0, 0, n, n);
+  return cv;
+}
+
+function makeStrings() {
+  // a ring of 12 colours around the palette, so pattern values can wrap smoothly
+  const stops = [[110, 140, 255], [150, 210, 255], [190, 170, 255], [160, 100, 240], [230, 110, 220], [255, 160, 210]];
+  const ring = [];
+  for (let i = 0; i < 12; i++) {
+    const f = i / 2, a = stops[f | 0], b = stops[(f | 0) + 1 === stops.length ? 0 : (f | 0) + 1], k = f % 1;
+    ring.push(a.map((v, j) => v + (b[j] - v) * k | 0).join(','));
+  }
+  const lines = [];
+  for (let r = 0; r < STRINGS_ROWS; r++) for (let c = 0; c < STRINGS_COLS; c++) lines.push({
+    z0: (r + Math.random() * 0.8) * STRINGS_DEPTH / STRINGS_ROWS, k: null, x: 0, ph: Math.random() * 6.3,
+    sw: 0.6 + Math.random() * 0.5, col: c, hue: Math.random(), top: -1.9 - Math.random() * 0.3,
+    bulbs: Array.from({ length: STRINGS_BULBS }, (_, j) => ({ y: -1.5 + j * 0.31 + (Math.random() - 0.5) * 0.08 + (Math.random() < 0.3 ? 0.15 : 0), rc: Math.random(), tw: 1 + Math.random() * 3, tp: Math.random() * 6.3 })),
+  });
+  return { ring, bulbs: ring.map(makeBulbSprite), bokeh: ring.map(makeBokehSprites), lines,
+           mode: 'drift', prev: 'drift', since: 0, next: 14, lastShot: null, flash: null };
+}
+
+function stringsPattern(m, L, b, j, rel, s) {              // -> [colour 0..1 around the ring, brightness 0..1]
+  switch (m) {
+    case 'drift':   return [s * 0.04 + L.x * 0.06 + rel * 0.03, 1];
+    case 'chase':   return [L.hue, 0.25 + 0.75 * Math.max(0, Math.sin(j * 1.1 - s * 3.5 + L.ph)) ** 2];
+    case 'twinkle': return [b.rc, 0.3 + 0.7 * (0.5 + 0.5 * Math.sin(s * b.tw + b.tp)) ** 3];
+    case 'wave':    return [0.5 + 0.35 * Math.sin(rel * 0.7 + s * 1.4), 0.55 + 0.45 * Math.sin(rel * 0.7 + s * 1.4 + 1)];
+    default:        return [j * 0.07 - s * 0.18 + L.hue * 0.3, 1];   // cascade: colour falls down the strings
+  }
+}
+
+function drawStrings(s, c0, R, e) {
+  if (!strings) strings = makeStrings();
+  const S = strings, dpr = devicePixelRatio, F = R * 1.15, glowK = 0.8 + 0.3 * e;
+  if (s >= S.next) {                                     // move on to a different pattern
+    S.prev = S.mode;
+    const others = STRINGS_PATTERNS.filter(m => m !== S.mode);
+    S.mode = others[Math.random() * others.length | 0];
+    S.since = s; S.next = s + 12 + Math.random() * 8;
+  }
+  const mix = Math.min(1, (s - S.since) / 2.5);           // crossfade between old and new pattern
+  if (shot && shot.hit && S.lastShot !== shot.t0) { S.lastShot = shot.t0; S.flash = { x: shot.px, y: shot.py, t0: s }; }
+  const fl = S.flash && s - S.flash.t0 < 2 ? S.flash : null;
+
+  // background: dark room, faint haze at the horizon, glossy floor
+  const camZ = s * STRINGS_SPEED, camX = 0.35 * Math.sin(s * 0.07), bob = 0.015 * Math.sin(s * STRINGS_SPEED * 2 * Math.PI / 1.1);
+  const horizon = c0 - bob * F;
+  const bg = ctx.createLinearGradient(0, c0 - R, 0, c0 + R);
+  bg.addColorStop(0, '#04030c'); bg.addColorStop(0.47, '#120f30'); bg.addColorStop(0.5, '#1a1640'); bg.addColorStop(0.53, '#0b0920'); bg.addColorStop(1, '#030209');
+  ctx.fillStyle = bg;
+  ctx.fillRect(0, 0, size, size);
+
+  ctx.save();
+  ctx.globalCompositeOperation = 'lighter';
+  const floorY = 1.0;                                     // eye height above the floor
+  for (const L of S.lines) {
+    let rel = L.z0 - camZ;
+    const k = Math.floor((rel - 0.15) / STRINGS_DEPTH);
+    rel -= k * STRINGS_DEPTH;
+    if (k !== L.k) {                                      // recycled to the far end: new spot across the room
+      L.k = k;
+      L.x = (L.col - (STRINGS_COLS - 1) / 2) * 0.7 + (Math.random() - 0.5) * 0.5;
+      L.hue = Math.random();
+    }
+    // strings in your path part aside as you come up to them
+    let dx = L.x - camX;
+    if (rel < 1.6) { const gap = 0.45 * (1 - rel / 1.6); if (Math.abs(dx) < gap) dx = (dx < 0 ? -1 : 1) * (gap + (Math.abs(dx) - gap) * 0.3); }
+    const fog = Math.min(1, (STRINGS_DEPTH - rel) / 3) * (0.35 + 0.65 * (1 - rel / STRINGS_DEPTH));
+    const sway = 0.05 * Math.sin(s * L.sw + L.ph);
+    // the string itself, from out of sight above down to its last bulb
+    const lb = L.bulbs[STRINGS_BULBS - 1];
+    const tx = c0 + dx / rel * F, ty = horizon + L.top / rel * F;
+    const bx = c0 + (dx + sway) / rel * F, by = horizon + (lb.y + bob) / rel * F;
+    ctx.globalAlpha = Math.min(1, 0.18 * fog);
+    ctx.strokeStyle = 'rgb(120,120,190)';
+    ctx.lineWidth = Math.max(0.5, 0.006 / rel * F);
+    ctx.beginPath(); ctx.moveTo(tx, ty); ctx.lineTo(bx, by); ctx.stroke();
+    for (let j = 0; j < STRINGS_BULBS; j++) {
+      const b = L.bulbs[j], hang = (b.y - L.top) / (lb.y - L.top);
+      const x = c0 + (dx + sway * hang) / rel * F, y = horizon + (b.y + bob) / rel * F;
+      if ((x - c0) ** 2 + (y - c0) ** 2 > R * R * 1.3) continue;
+      let [ca, ba] = stringsPattern(S.mode, L, b, j, rel, s);
+      if (mix < 1) {
+        const [cb, bb] = stringsPattern(S.prev, L, b, j, rel, s);
+        let d = ((ca - cb) % 1 + 1.5) % 1 - 0.5;           // shortest way round the colour ring
+        ca = cb + d * mix; ba = bb + (ba - bb) * mix;
+      }
+      const ci = ((Math.floor(((ca % 1) + 1) % 1 * 12)) % 12 + 12) % 12;
+      let a = fog * ba * glowK;
+      if (Math.random() < 0.0015) b.spark = s;             // random sparkle
+      const sp = b.spark && s - b.spark < 0.4 ? 1 - (s - b.spark) / 0.4 : 0;
+      let wf = 0;
+      if (fl) {                                           // white flash ring spreading from the impact
+        const t = s - fl.t0, dd = Math.hypot(x - fl.x, y - fl.y) - t * R * 1.4;
+        wf = Math.exp(-dd * dd / (R * R * 0.02)) * (1 - t / 2);
+      }
+      const r = 0.035 / rel * F;
+      const near = Math.max(0, Math.min(1, (1.3 - rel) / 1));  // 1 = very near: out-of-focus disc
+      if (near > 0) {
+        const br = r * (1.5 + 3 * near);
+        ctx.globalAlpha = Math.min(1, a * near * 0.6);
+        ctx.drawImage(S.bokeh[ci].sharp, x - br, y - br, br * 2, br * 2);
+      }
+      const gr = r * 4 * (1 + 0.5 * sp + wf);
+      ctx.globalAlpha = Math.min(1, a * (1 - near));
+      ctx.drawImage(S.bulbs[ci], x - gr, y - gr, gr * 2, gr * 2);
+      if (sp + wf > 0.02) {
+        ctx.globalAlpha = Math.min(1, (sp + wf) * fog);
+        ctx.drawImage(glow, x - gr, y - gr, gr * 2, gr * 2);
+      }
+      // reflection in the glossy floor
+      const ry = horizon + (2 * floorY - b.y - bob) / rel * F;
+      if ((x - c0) ** 2 + (ry - c0) ** 2 < R * R * 1.3) {
+        ctx.globalAlpha = Math.min(1, a * 0.14);
+        ctx.drawImage(S.bulbs[ci], x - gr * 1.2, ry - gr * 1.2, gr * 2.4, gr * 2.4);
+      }
+    }
+  }
+  ctx.restore();
+  edgeVignette(c0, R, e, '3,2,10');
+}
+
 // Centre effect: night ocean. Night sky above the horizon; below it perspective wave lines lit
 // by a moonlight path that glitters with sparkling glints.
 let ocean = null;
@@ -3031,6 +3174,7 @@ const EFFECTS = {
   grass: { draw: drawGrass, flare: impactFlare, label: 'A moonlit grass field swaying in gusts of wind under a starry sky' },
   ice: { draw: drawIce, flare: impactFlare, label: 'Frost slowly creeping over the circle, then melting away' },
   dunes: { draw: drawDunes, flare: impactFlare, label: 'Moonlit sand dunes under a starry sky, with sand blowing off the crests' },
+  strings: { draw: drawStrings, flare: impactFlare, label: 'Walking slowly through hanging strings of glowing lights that shift colour' },
   bloom: { draw: drawBloom, flare: impactFlare, label: 'A glowing spirit dashes across a night meadow, flowers springing up in its wake' },
   rainpool: { draw: drawRainPool, flare: impactFlare, label: 'Rain falling on a glowing pool, each drop a tiny splash' },
   drops: { draw: drawDrops, flare: impactFlare, label: 'Drops falling into a glowing pool, splashing up in slow motion' },
