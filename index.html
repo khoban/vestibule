@@ -75,6 +75,7 @@
     <option value="rainpool">Rain on water</option>
     <option value="bloom">Bloom trail</option>
     <option value="strings">Light strings</option>
+    <option value="greatwave">Breaking wave</option>
   </optgroup>
 </select>
 <footer id="about"><h1>Vestibule</h1> — a glowing portal of calm, animated scenes: rain on water, blossom and maple, fire, lava, ice, ocean, rapids, bokeh, star fields and more. Pick one at top left.</footer>
@@ -1838,6 +1839,104 @@ function drawStrings(s, c0, R, e) {
   edgeVignette(c0, R, e, '3,2,10');
 }
 
+// Centre effect: breaking waves at night, seen from the beach. A swell rolls in from the horizon,
+// steepening as it nears; its crest breaks into foam on the left and the break peels along to the
+// right, leaving glowing whitewash that rolls towards you and fades. Sets overlap, so the next swell
+// is rising behind as the last one breaks. A shooting-star hit throws up spray where it lands.
+const GW_CYCLE = 12;          // seconds for a swell to roll in, break and wash out
+const GW_GAP = 6;             // seconds between swells (they overlap)
+let gwave = null;
+
+function drawGreatWave(s, c0, R, e) {
+  if (!gwave) gwave = { sky: makeNightSky(), waves: [], foam: [], next: 0, lastShot: null };
+  const G = gwave, dpr = devicePixelRatio, glowK = 0.8 + 0.3 * e, mx = c0 + R * MOON.x;
+  drawNightSky(G.sky, s, c0, R, e);
+  if (s >= G.next) { G.waves.push({ t0: s, seed: Math.random() * 6.3 }); G.next = s + GW_GAP; }
+  G.waves = G.waves.filter(w => s - w.t0 < GW_CYCLE);
+
+  // open sea: dark gradient with faint swell lines
+  const sg = ctx.createLinearGradient(0, c0, 0, c0 + R);
+  sg.addColorStop(0, '#161c44'); sg.addColorStop(1, '#03040c');
+  ctx.fillStyle = sg; ctx.fillRect(0, c0, size, size - c0);
+  ctx.save();
+  ctx.globalCompositeOperation = 'lighter';
+  ctx.strokeStyle = 'rgb(120,140,230)';
+  for (let k = 0; k < 16; k++) {
+    const t = ((k + 1) / 16) ** 1.6, y0 = c0 + t * R, amp = (0.5 + 3 * t) * dpr;
+    ctx.globalAlpha = 0.1 + 0.15 * t; ctx.lineWidth = (0.6 + 1.2 * t) * dpr;
+    ctx.beginPath();
+    for (let x = c0 - R; x <= c0 + R; x += 6 * dpr) {
+      const ph = (x - c0) / R * 10 / (0.3 + t) + s * (0.5 + t) + k * 1.7, y = y0 + amp * Math.sin(ph);
+      x === c0 - R ? ctx.moveTo(x, y) : ctx.lineTo(x, y);
+    }
+    ctx.stroke();
+  }
+  ctx.restore();
+
+  const x0 = c0 - R, x1 = c0 + R, step = 5 * dpr;
+  // newest (farthest) swell first, so nearer ones draw over it
+  for (let wi = G.waves.length - 1; wi >= 0; wi--) {
+    const W = G.waves[wi], p = (s - W.t0) / GW_CYCLE;
+    const base = c0 + R * (0.04 + 0.85 * p ** 1.6);                 // foot of the wave, rolling towards us
+    const h = R * (0.01 + 0.28 * Math.min(1, p / 0.65) ** 2);    // grows with perspective and as it steepens
+    const bx = x0 - R * 0.2 + (p - 0.42) / 0.38 * 2.4 * R;           // break point, peeling left to right
+    const fade = Math.min(1, p * 6) * Math.min(1, (1 - p) * 4);
+    // height along the crest: unbroken to the right of the break point, collapsed behind it
+    const H = x => { const swell = h * (1 + 0.18 * Math.sin((x - c0) / R * 2.1 + W.seed));
+      return x < bx ? swell * (0.25 + 0.75 * Math.exp(-(((bx - x) / (R * 0.32)) ** 2))) : swell; }; // crest holds behind the spray, then slumps
+
+    // wave face: dark water, lighter and more translucent near the lip
+    ctx.beginPath(); ctx.moveTo(x0, base);
+    for (let x = x0; x <= x1 + step; x += step) ctx.lineTo(x, base - H(x));
+    ctx.lineTo(x1 + step, base + h * 0.3); ctx.lineTo(x0, base + h * 0.3); ctx.closePath();
+    const fg = ctx.createLinearGradient(0, base - h * 1.2, 0, base + h * 0.3);
+    fg.addColorStop(0, '#3a4ba6'); fg.addColorStop(0.35, '#1c2563'); fg.addColorStop(1, '#0a0d26');
+    ctx.globalAlpha = fade; ctx.fillStyle = fg; ctx.fill(); ctx.globalAlpha = 1;
+
+    ctx.save();
+    ctx.globalCompositeOperation = 'lighter';
+    // moonlit lip on the unbroken section, brightest under the moon and just ahead of the break
+    ctx.lineWidth = 1.2 * dpr; ctx.lineCap = 'round';
+    for (let x = Math.max(x0, bx); x < x1; x += step) {
+      const moon = 0.5 + 0.8 * Math.exp(-(((x - mx) / (R * 0.3)) ** 2)), near = Math.exp(-(x - bx) / (R * 0.5));
+      ctx.globalAlpha = Math.min(1, (0.15 + 0.5 * near) * moon * glowK * fade * Math.min(1, h / (R * 0.04)));
+      ctx.strokeStyle = 'rgb(200,210,255)';
+      ctx.beginPath(); ctx.moveTo(x, base - H(x)); ctx.lineTo(x + step, base - H(x + step)); ctx.stroke();
+    }
+    ctx.restore();
+
+    // foam: thrown off the peel point, and tumbling down the broken face
+    if (bx > x0 - R * 0.1 && bx < x1 + R * 0.1 && p < 0.85) {
+      for (let j = 0; j < 5; j++) {                            // spray at the peel point
+        const hy = base - H(bx);
+        G.foam.push({ x: bx + (Math.random() - 0.5) * R * 0.06, y: hy, vx: -(0.02 + Math.random() * 0.08) * R, vy: (0.05 + Math.random() * 0.15) * R, g: 0.6, t0: s, life: 0.6 + Math.random() * 0.5, r: R * (0.012 + Math.random() * 0.015) });
+      }
+    }
+    if (bx > x0) for (let j = 0; j < 7; j++) {                  // whitewash along the broken section
+      const x = x0 + Math.random() * (Math.min(bx, x1) - x0);
+      G.foam.push({ x, y: base - H(x) * Math.random(), vx: (Math.random() - 0.5) * R * 0.03, vy: R * (0.05 + Math.random() * 0.08), g: 0, t0: s, life: 1.2 + Math.random() * 1.2, r: R * (0.02 + Math.random() * 0.03) * (0.4 + p) , rideV: R * 0.85 * 1.6 * p ** 0.6 / GW_CYCLE, fade });
+    }
+  }
+
+  if (shot && shot.hit && G.lastShot !== shot.t0) {           // star hit: a burst of spray from the impact
+    G.lastShot = shot.t0;
+    const ix = c0 + (shot.px - c0) * 0.9, iy = c0 + (shot.py - c0) * 0.9;
+    for (let j = 0; j < 30; j++) { const ang = Math.random() * Math.PI * 2, sp = (0.1 + Math.random() * 0.35) * R;
+      G.foam.push({ x: ix, y: iy, vx: Math.cos(ang) * sp, vy: Math.sin(ang) * sp, g: 0.9, t0: s, life: 0.8 + Math.random() * 0.8, r: R * (0.008 + Math.random() * 0.012) }); }
+  }
+  // foam and spray: soft glowing blobs that spread and fade
+  G.foam = G.foam.filter(d => s - d.t0 < d.life);
+  ctx.save(); ctx.globalCompositeOperation = 'lighter';
+  for (const d of G.foam) {
+    const t = s - d.t0, k = t / d.life;
+    const x = d.x + d.vx * t, y = d.y + (d.vy + (d.rideV || 0)) * t + d.g * R * t * t, r = d.r * (1 + 1.5 * k);
+    ctx.globalAlpha = Math.min(1, 0.55 * Math.sin(Math.PI * Math.min(1, k * 1.5 + 0.2)) * (1 - k) * glowK * (d.fade ?? 1));
+    ctx.drawImage(glow, x - r, y - r * 0.6, r * 2, r * 1.2);    // flattened: foam lying on the water
+  }
+  ctx.restore();
+  edgeVignette(c0, R, e, '5,3,12');
+}
+
 // Centre effect: night ocean. Night sky above the horizon; below it perspective wave lines lit
 // by a moonlight path that glitters with sparkling glints.
 let ocean = null;
@@ -3174,6 +3273,7 @@ const EFFECTS = {
   grass: { draw: drawGrass, flare: impactFlare, label: 'A moonlit grass field swaying in gusts of wind under a starry sky' },
   ice: { draw: drawIce, flare: impactFlare, label: 'Frost slowly creeping over the circle, then melting away' },
   dunes: { draw: drawDunes, flare: impactFlare, label: 'Moonlit sand dunes under a starry sky, with sand blowing off the crests' },
+  greatwave: { draw: drawGreatWave, flare: impactFlare, label: 'Night waves rolling in from the sea and breaking into glowing foam, peeling left to right' },
   strings: { draw: drawStrings, flare: impactFlare, label: 'Walking slowly through hanging strings of glowing lights that shift colour' },
   bloom: { draw: drawBloom, flare: impactFlare, label: 'A glowing spirit dashes across a night meadow, flowers springing up in its wake' },
   rainpool: { draw: drawRainPool, flare: impactFlare, label: 'Rain falling on a glowing pool, each drop a tiny splash' },
