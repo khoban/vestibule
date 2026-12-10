@@ -76,7 +76,7 @@
     <option value="bloom">Bloom trail</option>
   </optgroup>
 </select>
-<footer id="about"><h1>Vestibule</h1> — a glowing portal of calm, animated scenes: rain on water, blossom and maple, fire, ice, ocean, rapids, star fields and more. Pick one at top left.</footer>
+<footer id="about"><h1>Vestibule</h1> — a glowing portal of calm, animated scenes: rain on water, blossom and maple, fire, lava, ice, ocean, rapids, bokeh, star fields and more. Pick one at top left.</footer>
 <canvas id="c" role="img" aria-label="A circle filled with twinkling stars"></canvas>
 <script>
 const canvas = document.getElementById('c');
@@ -1432,7 +1432,8 @@ function brushPetal(c, len, wid, col) {                   // a tapered brush str
 function makeBloomSprite(kind, col) {
   const cv = document.createElement('canvas');
   cv.width = cv.height = 64;
-  const c = cv.getContext('2d');
+  // CPU-backed: Chrome could wipe these off-screen GPU canvases (lost context), leaving only the stems
+  const c = cv.getContext('2d', { willReadFrequently: true });
   c.shadowColor = `rgba(${col},0.9)`;
   c.shadowBlur = 7;
   if (kind === 'flower') {
