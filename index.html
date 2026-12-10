@@ -805,7 +805,7 @@ function drawBlossom(s, c0, R, e, B) {
   ctx.fillStyle = mg;
   ctx.fill();
   ctx.globalCompositeOperation = 'lighter';
-  ctx.globalAlpha = 0.8 + 0.3 * e;
+  ctx.globalAlpha = Math.min(1, 0.8 + 0.3 * e);   // canvas ignores alpha > 1 and keeps the old value
   if (front !== null) {                                // only the part the wind hasn't reached yet
     ctx.beginPath();
     if (dir > 0) ctx.rect(front, 0, size, size); else ctx.rect(0, 0, front, size);
@@ -845,7 +845,7 @@ function drawBlossom(s, c0, R, e, B) {
       continue;
     }
     const sz = (9 + 12 * p.z) * dpr * B.scale;
-    ctx.globalAlpha = (0.25 + 0.55 * p.z) * (0.8 + 0.3 * e);  // far petals hazier; all glow with the breath
+    ctx.globalAlpha = Math.min(1, (0.25 + 0.55 * p.z) * (0.8 + 0.3 * e));  // far petals hazier; all glow with the breath
     ctx.setTransform(1, 0, 0, 1, x, p.y);
     ctx.rotate(p.rot);
     ctx.scale(Math.cos(p.flip), 1);                    // tumble: narrows to edge-on and flips over
@@ -859,7 +859,7 @@ function drawBlossom(s, c0, R, e, B) {
     q.y += q.vy * dt;
     q.rot += q.spin * dt; q.flip += q.flipF * dt;
     if (Math.abs(q.x - c0) > R * 1.2 || q.y > c0 + R + 30 * dpr || q.y < c0 - R * 1.2) return false;
-    ctx.globalAlpha = (0.35 + 0.5 * q.z) * (0.8 + 0.3 * e);
+    ctx.globalAlpha = Math.min(1, (0.35 + 0.5 * q.z) * (0.8 + 0.3 * e));
     ctx.setTransform(1, 0, 0, 1, q.x, q.y);
     ctx.rotate(q.rot);
     ctx.scale(Math.cos(q.flip), 1);
@@ -1057,7 +1057,7 @@ function drawSplashes(D, s, R, e) {
         ctx.beginPath(); ctx.ellipse(x, y + r * sq * 0.06, r * 0.93, r * sq * 0.93, 0, 0, Math.PI * 2); ctx.stroke();
         ctx.globalCompositeOperation = 'lighter';
       }
-      ctx.globalAlpha = k * glowK;
+      ctx.globalAlpha = Math.min(1, k * glowK);
       ctx.strokeStyle = 'rgb(160,185,255)';
       ctx.lineWidth = Math.max(0.8 * dpr, 1.3 * dpr * sc);
       ctx.beginPath(); ctx.ellipse(x, y, r, r * sq, 0, 0, Math.PI * 2); ctx.stroke();
@@ -1199,6 +1199,7 @@ function drawRainPool(s, c0, R, e) {
 // near the horizon. A shooting star hitting the rim below the horizon throws up a ring of blooms.
 const BLOOM_SPEED = 0.55;     // wisp speed, R per second
 const BLOOM_STEP = 0.035;     // distance between bursts of blooms, in R
+const BLOOM_HOLD = 4.5;       // seconds from a bloom's spawn until it starts to wilt
 const BLOOM_COLOURS = ['230,150,235', '200,170,255', '160,110,230', '170,220,255', '255,170,210']; // orchid, lavender, violet, ice, rose
 const BLOOM_LEAF = ['80,170,200', '70,130,210', '110,200,190'];                             // teal-blue foliage
 let bloom = null;
@@ -1278,9 +1279,10 @@ function makeBloom(c0, R) {
 function addBloom(B, x, y, s, R) {                         // y: ground point; depth gives perspective size
   const c0 = size / 2, depth = Math.max(0.02, (y - c0) / R), r = Math.random();
   const kind = r < 0.35 ? 'flower' : r < 0.55 ? 'bud' : r < 0.78 ? 'sprig' : 'grass';
-  const list = B.sprites[kind];
-  B.blooms.push({ x, y, kind, spr: list[Math.random() * list.length | 0], t0: s + Math.random() * 0.15,
-    sc: (0.3 + 1.4 * depth) * (0.75 + 0.5 * Math.random()), hold: 3 + Math.random() * 3, ph: Math.random() * 6.3,
+  const list = B.sprites[kind], pop = Math.random() * 0.15;  // small pop-up stagger
+  B.blooms.push({ x, y, kind, spr: list[Math.random() * list.length | 0], t0: s + pop,
+    // same lifetime from spawn for every bloom, so the trail wilts away in the order it grew
+    sc: (0.3 + 1.4 * depth) * (0.75 + 0.5 * Math.random()), hold: BLOOM_HOLD - pop, ph: Math.random() * 6.3,
     stem: 0.6 + Math.random() * 0.6, tilt: (Math.random() - 0.5) * 0.4 });
 }
 
@@ -1356,7 +1358,7 @@ function drawBloom(s, c0, R, e) {
     const wilt = t > b.hold ? (t - b.hold) / 1.5 : 0;
     const sz = 40 * b.sc * dpr * grow * (1 - 0.3 * wilt);
     const sway = Math.sin(s * 1.3 + b.ph) * 0.08 + b.tilt + wilt * 0.6 * Math.sign(b.tilt || 1);
-    ctx.globalAlpha = (1 - wilt) * (0.55 + 0.45 * glowK);
+    ctx.globalAlpha = Math.min(1, (1 - wilt) * (0.55 + 0.45 * glowK)); // over 1 is ignored: it would keep the last bloom's alpha
     if (b.kind === 'flower') {                            // stem, then the head tilted towards you
       const hx = b.x + Math.sin(sway) * sz * b.stem, hy = b.y - Math.cos(sway) * sz * b.stem;
       ctx.strokeStyle = 'rgba(90,170,200,0.8)';
@@ -1591,7 +1593,7 @@ function drawOcean(s, c0, R, e) {
     const x = mx + gl.off * R * (0.06 + 0.3 * gl.t) + Math.sin(s * 0.5 + gl.ph) * R * 0.01;
     const y = c0 + gl.t * R + Math.sin(s * 1.3 + gl.ph) * (1 + 3 * gl.t) * dpr;
     const gw = (2 + 7 * gl.t) * dpr * (0.5 + b), gh = gw * 0.35; // flattened: light lying on the water
-    ctx.globalAlpha = b * gl.dim * glowK;
+    ctx.globalAlpha = Math.min(1, b * gl.dim * glowK);
     ctx.drawImage(glow, x - gw, y - gh, gw * 2, gh * 2);
     ctx.fillRect(x - 0.5 * dpr, y - 0.5 * dpr, dpr, dpr);
   }
@@ -2576,7 +2578,7 @@ function drawSparks(s) {
     // streak points back along current velocity; shrinks as the spark slows
     const tx = x - p.vx * decay * 0.06, ty = y - p.vy * decay * 0.06;
     const k = 1 - t / p.life;
-    ctx.globalAlpha = k * k;
+    ctx.globalAlpha = Math.min(1, k * k);              // k > 1 for a spark not born yet this frame
     ctx.strokeStyle = `rgb(${p.col})`;
     ctx.lineWidth = p.w * dpr;
     ctx.beginPath(); ctx.moveTo(tx, ty); ctx.lineTo(x, y); ctx.stroke();
