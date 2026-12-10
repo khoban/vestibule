@@ -1,0 +1,3 @@
+User-agent: *
+Allow: /
+Sitemap: https://khoban.github.io/vestibule/sitemap.xml
