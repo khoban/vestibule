@@ -64,6 +64,7 @@
     <option value="ice">Ice</option>
     <option value="underwater">Underwater</option>
     <option value="rapids">Rapids</option>
+    <option value="bokeh">Bokeh</option>
   </optgroup>
   <optgroup label="Scenes">
     <option value="ocean">Ocean</option>
@@ -1425,6 +1426,91 @@ function drawBloom(s, c0, R, e) {
   edgeVignette(c0, R, e, '4,3,12');
 }
 
+// Centre effect: bokeh. Out-of-focus points of light drift through the circle as soft discs
+// with a slightly brighter rim, like a lens wide open at night. The focus slowly racks back and
+// forth through the depth, so lights sharpen into small bright points as it passes them and
+// swell into large faint discs as it moves away. A shooting star hitting the rim scatters a
+// spray of new lights inwards from the impact.
+const BOKEH_N = 110;
+const BOKEH_COLOURS = ['120,150,255', '170,130,255', '210,140,240', '140,200,255', '255,180,230', '200,210,255'];
+let bokeh = null;
+
+function makeBokehSprites(col) {
+  const n = 128, h = n / 2;
+  const sharp = document.createElement('canvas'), soft = document.createElement('canvas');
+  sharp.width = sharp.height = soft.width = soft.height = n;
+  let c = sharp.getContext('2d'), g = c.createRadialGradient(h, h, 0, h, h, h);
+  g.addColorStop(0, `rgba(${col},0.55)`);      // flat-ish disc...
+  g.addColorStop(0.8, `rgba(${col},0.65)`);
+  g.addColorStop(0.93, `rgba(${col},0.95)`);   // ...brighter at the rim, as real bokeh is
+  g.addColorStop(1, `rgba(${col},0)`);
+  c.fillStyle = g; c.fillRect(0, 0, n, n);
+  c = soft.getContext('2d'); g = c.createRadialGradient(h, h, 0, h, h, h);
+  g.addColorStop(0, `rgba(${col},0.6)`);
+  g.addColorStop(0.55, `rgba(${col},0.5)`);
+  g.addColorStop(1, `rgba(${col},0)`);
+  c.fillStyle = g; c.fillRect(0, 0, n, n);
+  return { sharp, soft };
+}
+
+function newBokeh(B, x, y) {
+  return { x, y, z: Math.random(), col: Math.random() * BOKEH_COLOURS.length | 0, ph: Math.random() * 6.3,
+           vx: (Math.random() - 0.5) * 0.02, vy: -(0.01 + Math.random() * 0.03), tw: 0.3 + Math.random() };
+}
+
+function drawBokeh(s, c0, R, e) {
+  if (!bokeh) {
+    bokeh = { sprites: BOKEH_COLOURS.map(makeBokehSprites), lights: [], bursts: [], last: s, lastShot: null };
+    for (let i = 0; i < BOKEH_N; i++) bokeh.lights.push(newBokeh(bokeh, Math.random() * 2.2 - 1.1, Math.random() * 2.2 - 1.1));
+  }
+  const B = bokeh, dt = Math.min(0.1, s - B.last);
+  B.last = s;
+  drawEtherealSky(s, c0, R);
+
+  if (shot && shot.hit && B.lastShot !== shot.t0) {       // impact: a spray of lights heading inwards
+    B.lastShot = shot.t0;
+    const ix = (shot.px - c0) / R, iy = (shot.py - c0) / R;
+    for (let k = 0; k < 10; k++) {
+      const b = newBokeh(B, ix * 0.95, iy * 0.95), a = Math.atan2(-iy, -ix) + (Math.random() - 0.5) * 1.4, v = 0.25 + Math.random() * 0.35;
+      b.vx = Math.cos(a) * v; b.vy = Math.sin(a) * v; b.t0 = s; b.life = 3 + Math.random() * 2;
+      B.bursts.push(b);
+    }
+  }
+
+  const focus = 0.5 + 0.45 * Math.sin(s * 0.11), dpr = devicePixelRatio;
+  ctx.save();
+  ctx.globalCompositeOperation = 'lighter';
+  const drawOne = (b, fade) => {
+    const d = Math.abs(b.z - focus), k = Math.max(0, 1 - d * 3.5);          // k: 1 = in focus
+    const r = R * (0.02 + 0.035 * b.z) * (1 + 4 * d);                        // nearer lights and defocus both grow the disc
+    const a = fade * (0.55 + 0.45 * k) * (0.75 + 0.25 * Math.sin(s * b.tw + b.ph)) * (0.85 + 0.25 * e);
+    const x = c0 + b.x * R, y = c0 + b.y * R, sp = B.sprites[b.col];
+    ctx.globalAlpha = Math.min(1, a * (1 - k));
+    ctx.drawImage(sp.soft, x - r, y - r, r * 2, r * 2);
+    ctx.globalAlpha = Math.min(1, a * k);
+    ctx.drawImage(sp.sharp, x - r, y - r, r * 2, r * 2);
+    if (k > 0.6) {                                                           // a tiny hot core when sharp
+      const cr = r * 0.6;
+      ctx.globalAlpha = Math.min(1, (k - 0.6) * 2 * fade);
+      ctx.drawImage(glow, x - cr, y - cr, cr * 2, cr * 2);
+    }
+  };
+  for (const b of B.lights) {
+    b.x += (b.vx + 0.01 * Math.sin(s * 0.3 + b.ph)) * dt;
+    b.y += b.vy * dt;
+    if (b.y < -1.15 || Math.abs(b.x) > 1.15) Object.assign(b, newBokeh(B, Math.random() * 2 - 1, 1.15)); // recycle at the bottom
+    drawOne(b, 1);
+  }
+  B.bursts = B.bursts.filter(b => s - b.t0 < b.life);
+  for (const b of B.bursts) {
+    const t = s - b.t0, slow = Math.exp(-1.2 * t);
+    b.x += b.vx * slow * dt; b.y += b.vy * slow * dt;
+    drawOne(b, Math.min(1, t * 4) * (1 - t / b.life));
+  }
+  ctx.restore();
+  edgeVignette(c0, R, e, '5,3,12');
+}
+
 // Centre effect: night ocean. Night sky above the horizon; below it perspective wave lines lit
 // by a moonlight path that glitters with sparkling glints.
 let ocean = null;
@@ -2185,6 +2271,7 @@ function spawnBubble(b, fresh, src) {
   b.wf = 4 + Math.random() * 3;
   b.ph = Math.random() * 6.3;
   b.stream = !!src;
+  b.col = Math.random() < 0.7 ? 0 : 1;                 // bokeh tint: blue or lavender
   return b;
 }
 
@@ -2200,6 +2287,7 @@ function makeUnder() {
     streams: Array.from({ length: 3 }, () => { const a = Math.random() * 6.3, l = 0.3 + Math.random() * 0.6;
       return { lx: Math.cos(a) * l, ly: Math.sin(a) * l, next: 0 }; }),
     sprite: makeBubbleSprite(),
+    bokeh: ['130,160,255', '180,160,255'].map(makeBokehSprites),
   };
 }
 
@@ -2293,7 +2381,10 @@ function drawUnderwater(s, c0, R, e) {
 
 
   // Bubbles: rising away from you towards the surface, so they shrink and drift in towards
-  // the point straight overhead (screen offset and size both scale with 1/distance)
+  // the point straight overhead (screen offset and size both scale with 1/distance).
+  // A slowly racking focus: bubbles near the focus distance are crisp, the rest blur into
+  // soft bokeh discs whose size grows with the circle of confusion |1/D - 1/focus|.
+  const focusD = 2.6 + 1.6 * Math.sin(s * 0.09);
   for (const st of U.streams) {                           // chains of small bubbles every 0.12-0.3s
     if (s >= st.next && U.bubbles.length < UNDER_BUBBLES + 90) { U.bubbles.push(spawnBubble({}, false, st)); st.next = s + 0.12 + Math.random() * 0.18; }
   }
@@ -2306,7 +2397,16 @@ function drawUnderwater(s, c0, R, e) {
     const wx = Math.sin(s * b.wf + b.ph) * b.wob, wy = Math.cos(s * b.wf * 0.8 + b.ph) * b.wob;
     const x = c0 + (b.lx + wx) * R / b.D, y = c0 + (b.ly + wy) * R / b.D, r = b.r * dpr / b.D;
     const squash = 1 + Math.min(0.18, b.r * 0.012) * Math.sin(s * b.wf * 1.7 + b.ph);
-    ctx.globalAlpha = Math.min(1, (6 - b.D) / 1.5) * 0.9;   // fade before reaching the surface
+    const fade = Math.min(1, (6 - b.D) / 1.5);            // fade before reaching the surface
+    const coc = Math.abs(1 / b.D - 1 / focusD), k = Math.max(0, 1 - coc * 5); // k: 1 = in focus
+    if (k < 1) {                                          // out-of-focus disc, dimmer as it spreads
+      const br = r + coc * R * 0.07, sp = U.bokeh[b.col];
+      ctx.setTransform(1, 0, 0, 1, x, y);
+      ctx.globalAlpha = Math.min(1, fade * (1 - k) * 0.7 * glowK * Math.min(1, 0.35 + 6 * r / br));
+      ctx.drawImage(coc > 0.3 ? sp.soft : sp.sharp, -br, -br, br * 2, br * 2);
+    }
+    if (k <= 0) continue;
+    ctx.globalAlpha = Math.min(1, fade * 0.9 * k);
     ctx.setTransform(1, 0, 0, 1, x, y);
     ctx.rotate(Math.atan2(sy - y, sx - x));                // lit side faces the sun
     ctx.scale(squash, 1 / squash);
@@ -2750,6 +2850,7 @@ const EFFECTS = {
   bloom: { draw: drawBloom, flare: impactFlare, label: 'A glowing spirit dashes across a night meadow, flowers springing up in its wake' },
   rainpool: { draw: drawRainPool, flare: impactFlare, label: 'Rain falling on a glowing pool, each drop a tiny splash' },
   drops: { draw: drawDrops, flare: impactFlare, label: 'Drops falling into a glowing pool, splashing up in slow motion' },
+  bokeh: { draw: drawBokeh, flare: impactFlare, label: 'Soft out-of-focus lights drifting as the focus slowly shifts' },
   rapids: { draw: drawRapids, flare: impactFlare, label: 'Moonlit river rapids foaming over boulders just under the surface' },
   underwater: { draw: drawUnderwater, flare: impactFlare, label: 'Looking up from underwater: rippling light, god rays and rising bubbles' },
 };
