@@ -2922,6 +2922,12 @@ function draw(t) {
   ctx.clip();
   const fx = EFFECTS[effect.value];
   fx.draw(s, c0, R, e);
+  if (fadeFrom) {                     // cross-fade: the old effect's last frame fades out over the new one
+    fadeFrom.t0 ??= s;
+    const k = (s - fadeFrom.t0) / FADE_TIME;
+    if (k >= 1) fadeFrom = null;
+    else { ctx.globalAlpha = 1 - k * k * (3 - 2 * k); ctx.drawImage(fadeFrom.img, 0, 0, size, size); ctx.globalAlpha = 1; }
+  }
   ctx.restore(); // drop the circle clip
 
   // Glowing rim: glow swells and brightens with the breath; the rim line itself
@@ -3296,7 +3302,14 @@ try {
   if (Object.hasOwn(EFFECTS, saved)) effect.value = saved;
 } catch {}
 canvas.ariaLabel = EFFECTS[effect.value].label;
+// Switching effects cross-fades from a still of the outgoing one (cheap: one extra image copy per frame)
+const FADE_TIME = 1.2;
+let fadeFrom = null;
+const fadeCanvas = document.createElement('canvas');
 effect.addEventListener('change', () => {
+  fadeCanvas.width = fadeCanvas.height = size;
+  fadeCanvas.getContext('2d').drawImage(canvas, 0, 0);
+  fadeFrom = { img: fadeCanvas, t0: null };
   canvas.ariaLabel = EFFECTS[effect.value].label;
   try { localStorage.setItem(STORE_KEY, effect.value); } catch {}
   // count the pick as a GoatCounter event (no-op if the script is blocked or not loaded yet)
