@@ -5,6 +5,8 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Vestibule</title>
 <link rel="icon" href="favicon.svg" type="image/svg+xml">
+<!-- GoatCounter: cookieless page-view counts; effect picks are sent as events below -->
+<script data-goatcounter="https://vestiblue.goatcounter.com/count" async src="https://gc.zgo.at/count.js"></script>
 <style>
   html, body { margin: 0; height: 100%; background: #05060a; overflow: hidden; }
   canvas {
@@ -2739,6 +2741,8 @@ canvas.ariaLabel = EFFECTS[effect.value].label;
 effect.addEventListener('change', () => {
   canvas.ariaLabel = EFFECTS[effect.value].label;
   try { localStorage.setItem(STORE_KEY, effect.value); } catch {}
+  // count the pick as a GoatCounter event (no-op if the script is blocked or not loaded yet)
+  window.goatcounter?.count?.({ path: 'effect-' + effect.value, title: 'Effect: ' + effect.selectedOptions[0].text, event: true });
 });
 
 addEventListener('resize', () => { resize(); });
